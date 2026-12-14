@@ -276,7 +276,8 @@ public class PrivacyPolicy3D : MonoBehaviour
     {
         PrivacyConsent3D.SaveDecision(
             draftAnalytics,
-            draftAds);
+            draftAds,
+            PrivacyConsent3D.ConsentSource.FirstRun);
 
         ShowToast(
             DescribeDecision(draftAnalytics, draftAds));
@@ -286,7 +287,10 @@ public class PrivacyPolicy3D : MonoBehaviour
 
     private void RefuseAllFirstRun()
     {
-        PrivacyConsent3D.SaveDecision(false, false);
+        PrivacyConsent3D.SaveDecision(
+            false,
+            false,
+            PrivacyConsent3D.ConsentSource.FirstRun);
 
         ShowToast(DescribeDecision(false, false));
 
@@ -466,7 +470,8 @@ public class PrivacyPolicy3D : MonoBehaviour
     {
         PrivacyConsent3D.SaveDecision(
             draftAnalytics,
-            draftAds);
+            draftAds,
+            PrivacyConsent3D.ConsentSource.Settings);
 
         ShowToast(
             DescribeDecision(draftAnalytics, draftAds));

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -13,6 +14,20 @@ using UnityEngine;
 ///
 /// Старый общий флаг SafeZone_PrivacyConsent НЕ используется как согласие:
 /// он остаётся в хранилище только как историческая запись.
+///
+/// Фиксация решения (кроме самих разрешений):
+///  * версия политики, под которой принято решение;
+///  * версия согласия на аналитику и версия согласия на рекламу;
+///  * дата и время последнего принятия каждого согласия (UTC, ISO-8601);
+///  * явное значение решения granted/declined;
+///  * дата и время изменения/отзыва каждого согласия (UTC, ISO-8601);
+///  * источник решения: первичный экран согласия или настройки;
+///  * ограниченный локальный журнал изменений.
+///
+/// Ограничение локального журнала: PlayerPrefs можно очистить или изменить
+/// на устройстве, поэтому журнал НЕ является независимым серверным
+/// доказательством согласия. Он нужен для локальной диагностики и
+/// восстановления истории в пределах одного устройства.
 /// </summary>
 public static class PrivacyConsent3D
 {
@@ -36,11 +51,69 @@ public static class PrivacyConsent3D
         "SafeZone_AdsConsentDate";
 
     /*
+     * Версии отдельных согласий. Хранятся раздельно, чтобы история
+     * аналитики и рекламы не смешивалась.
+     */
+    public const string AnalyticsConsentVersionKey =
+        "SafeZone_AnalyticsConsentVersion";
+
+    public const string AdsConsentVersionKey =
+        "SafeZone_AdsConsentVersion";
+
+    /*
+     * Явное значение решения: granted / declined. Отличает решение
+     * «отказался» от отсутствия решения.
+     */
+    public const string AnalyticsDecisionKey =
+        "SafeZone_AnalyticsDecision";
+
+    public const string AdsDecisionKey =
+        "SafeZone_AdsDecision";
+
+    /*
+     * Источник решения: first_run / settings.
+     */
+    public const string AnalyticsConsentSourceKey =
+        "SafeZone_AnalyticsConsentSource";
+
+    public const string AdsConsentSourceKey =
+        "SafeZone_AdsConsentSource";
+
+    /*
+     * Дата и время отзыва или изменения согласия (UTC, ISO-8601).
+     */
+    public const string AnalyticsConsentChangedDateKey =
+        "SafeZone_AnalyticsConsentChangedDate";
+
+    public const string AdsConsentChangedDateKey =
+        "SafeZone_AdsConsentChangedDate";
+
+    /*
+     * Ограниченный локальный журнал изменений согласий.
+     */
+    public const string ConsentJournalKey =
+        "SafeZone_ConsentJournal";
+
+    /*
      * Версия документов. Увеличивается при существенном изменении
      * политики или текстов согласий. Согласия предыдущих версий
      * не считаются действующими.
+     *
+     * Версия 6 — редакция документов от 14.12.2026.
      */
-    public const int DocumentsVersion = 5;
+    public const int DocumentsVersion = 6;
+
+    /*
+     * Журнал ограничен, чтобы PlayerPrefs не рос бесконечно.
+     * Старые записи вытесняются первыми.
+     */
+    public const int MaxJournalEntries = 20;
+
+    public const string DecisionGranted = "granted";
+    public const string DecisionDeclined = "declined";
+
+    public const string SourceFirstRun = "first_run";
+    public const string SourceSettings = "settings";
 
     // Старые ключи — только для миграции и диагностики.
     private const string LegacyConsentKey =
@@ -48,6 +121,16 @@ public static class PrivacyConsent3D
 
     private const string LegacyConsentDateKey =
         "SafeZone_PrivacyConsentDate";
+
+    /// <summary>
+    /// Источник решения пользователя.
+    /// </summary>
+    public enum ConsentSource
+    {
+        Unspecified = 0,
+        FirstRun = 1,
+        Settings = 2
+    }
 
     // =========================================================
     // СОСТОЯНИЕ
@@ -86,11 +169,84 @@ public static class PrivacyConsent3D
         }
     }
 
+    // =========================================================
+    // ДИАГНОСТИКА / АУДИТ (только чтение PlayerPrefs)
+    // =========================================================
+
+    /// <summary>Версия документов, под которой сохранено решение.</summary>
+    public static int StoredDocumentsVersion =>
+        PlayerPrefs.GetInt(ConsentVersionKey, 0);
+
+    public static int AnalyticsConsentVersion =>
+        PlayerPrefs.GetInt(AnalyticsConsentVersionKey, 0);
+
+    public static int AdsConsentVersion =>
+        PlayerPrefs.GetInt(AdsConsentVersionKey, 0);
+
+    /// <summary>
+    /// Дата и время последнего принятия согласия на аналитику (UTC).
+    /// Пустая строка, если согласие ни разу не принималось.
+    /// </summary>
     public static string AnalyticsConsentDate =>
         PlayerPrefs.GetString(AnalyticsConsentDateKey, string.Empty);
 
+    /// <summary>
+    /// Дата и время последнего принятия согласия на рекламу (UTC).
+    /// Пустая строка, если согласие ни разу не принималось.
+    /// </summary>
     public static string AdsConsentDate =>
         PlayerPrefs.GetString(AdsConsentDateKey, string.Empty);
+
+    /// <summary>
+    /// Дата и время последнего изменения/отзыва согласия на аналитику (UTC).
+    /// </summary>
+    public static string AnalyticsConsentChangedDate =>
+        PlayerPrefs.GetString(
+            AnalyticsConsentChangedDateKey,
+            string.Empty);
+
+    /// <summary>
+    /// Дата и время последнего изменения/отзыва согласия на рекламу (UTC).
+    /// </summary>
+    public static string AdsConsentChangedDate =>
+        PlayerPrefs.GetString(
+            AdsConsentChangedDateKey,
+            string.Empty);
+
+    public static string AnalyticsDecision =>
+        PlayerPrefs.GetString(AnalyticsDecisionKey, string.Empty);
+
+    public static string AdsDecision =>
+        PlayerPrefs.GetString(AdsDecisionKey, string.Empty);
+
+    public static ConsentSource AnalyticsConsentSource =>
+        ParseSource(
+            PlayerPrefs.GetString(
+                AnalyticsConsentSourceKey,
+                string.Empty));
+
+    public static ConsentSource AdsConsentSource =>
+        ParseSource(
+            PlayerPrefs.GetString(
+                AdsConsentSourceKey,
+                string.Empty));
+
+    /// <summary>
+    /// Локальный журнал изменений согласий в формате JSON.
+    /// Не является независимым доказательством согласия.
+    /// </summary>
+    public static string ConsentJournalJson =>
+        PlayerPrefs.GetString(ConsentJournalKey, string.Empty);
+
+    /// <summary>Количество записей в локальном журнале.</summary>
+    public static int ConsentJournalEntryCount
+    {
+        get
+        {
+            ConsentJournalData data = LoadJournal();
+            return data.entries.Count;
+        }
+    }
 
     // =========================================================
     // РАННЯЯ ИНИЦИАЛИЗАЦИЯ
@@ -122,6 +278,8 @@ public static class PrivacyConsent3D
     /// <summary>
     /// Загружает сохранённое состояние и применяет его к SDK.
     /// Метод идемпотентен и безопасен при повреждённых значениях.
+    /// Ничего не записывает в PlayerPrefs: при запуске приложения
+    /// решение не создаётся и не подтверждается автоматически.
     /// </summary>
     public static void InitializeConsentState()
     {
@@ -146,15 +304,27 @@ public static class PrivacyConsent3D
             PlayerPrefs.HasKey(AdsConsentKey);
 
         /*
-         * Решение действительно только при совпадении версии документов
-         * и наличии обоих значений. Любые повреждённые/отсутствующие
-         * данные трактуются как отсутствие решения — согласие никогда
-         * не включается по умолчанию.
+         * Решение действительно только при совпадении версии документов,
+         * наличии обоих значений и отсутствии противоречий в метаданных
+         * согласий. Любые повреждённые/отсутствующие данные трактуются
+         * как отсутствие решения — согласие никогда не включается
+         * по умолчанию.
          */
+        bool metadataConsistent =
+            IsConsentMetadataConsistent(
+                AnalyticsConsentKey,
+                AnalyticsConsentVersionKey,
+                AnalyticsDecisionKey) &&
+            IsConsentMetadataConsistent(
+                AdsConsentKey,
+                AdsConsentVersionKey,
+                AdsDecisionKey);
+
         hasDecision =
             storedVersion == DocumentsVersion &&
             analyticsKeyExists &&
-            adsKeyExists;
+            adsKeyExists &&
+            metadataConsistent;
 
         analyticsConsent =
             hasDecision &&
@@ -168,14 +338,33 @@ public static class PrivacyConsent3D
         Debug.Log(
             "[Privacy] Documents version: " + DocumentsVersion +
             (storedVersion > 0 && storedVersion != DocumentsVersion
-                ? " (stored: " + storedVersion + ", decision outdated)"
+                ? " (stored: " + storedVersion +
+                  ", decision outdated — new decision required)"
                 : string.Empty));
+
+        if (!metadataConsistent)
+        {
+            Debug.LogWarning(
+                "[Privacy] Consent metadata is inconsistent; " +
+                "decision ignored");
+        }
+
         Debug.Log(
             "[Privacy] Analytics consent: " +
-            (analyticsConsent ? "true" : "false"));
+            (analyticsConsent ? "true" : "false") +
+            " (decision: " + DescribeStoredDecision(
+                AnalyticsDecisionKey, AnalyticsConsentKey) +
+            ", version: " + AnalyticsConsentVersion +
+            ", source: " + DescribeStoredSource(
+                AnalyticsConsentSourceKey) + ")");
         Debug.Log(
             "[Privacy] Ads consent: " +
-            (adsConsent ? "true" : "false"));
+            (adsConsent ? "true" : "false") +
+            " (decision: " + DescribeStoredDecision(
+                AdsDecisionKey, AdsConsentKey) +
+            ", version: " + AdsConsentVersion +
+            ", source: " + DescribeStoredSource(
+                AdsConsentSourceKey) + ")");
 
         bool legacyConsent =
             PlayerPrefs.GetInt(LegacyConsentKey, 0) == 1;
@@ -191,6 +380,41 @@ public static class PrivacyConsent3D
                 "[Privacy] Legacy consent found but ignored; " +
                 "a new decision is required");
         }
+    }
+
+    /*
+     * Если метаданные согласия существуют, они не должны противоречить
+     * сохранённому значению. Отсутствие метаданных не блокирует решение
+     * (совместимость с записями без расширенных полей), но любое
+     * противоречие — основание считать решение недействительным.
+     */
+    private static bool IsConsentMetadataConsistent(
+        string valueKey,
+        string versionKey,
+        string decisionKey)
+    {
+        if (PlayerPrefs.HasKey(versionKey) &&
+            PlayerPrefs.GetInt(versionKey, 0) != DocumentsVersion)
+        {
+            return false;
+        }
+
+        if (!PlayerPrefs.HasKey(decisionKey))
+            return true;
+
+        string decision =
+            PlayerPrefs.GetString(decisionKey, string.Empty);
+
+        bool granted =
+            PlayerPrefs.GetInt(valueKey, 0) == 1;
+
+        if (decision == DecisionGranted)
+            return granted;
+
+        if (decision == DecisionDeclined)
+            return !granted;
+
+        return false;
     }
 
     private static void ApplyToSdks()
@@ -215,25 +439,60 @@ public static class PrivacyConsent3D
     /// <summary>
     /// Сохраняет решение пользователя по обоим направлениям.
     /// Вызывается только после явного нажатия кнопки сохранения.
+    ///
+    /// Даты принятия не перезаписываются, если значение не менялось.
+    /// При отзыве фиксируется дата изменения, при повторном принятии —
+    /// новое время принятия.
     /// </summary>
     public static void SaveDecision(
         bool allowAnalytics,
-        bool allowAds)
+        bool allowAds,
+        ConsentSource source = ConsentSource.Settings)
     {
         InitializeConsentState();
 
-        WriteValue(
+        bool previousDecisionValid = hasDecision;
+        bool previousAnalytics =
+            previousDecisionValid && analyticsConsent;
+        bool previousAds =
+            previousDecisionValid && adsConsent;
+
+        string timestamp = DateTime.UtcNow.ToString("o");
+        string sourceText = DescribeSource(source);
+
+        WriteConsent(
             AnalyticsConsentKey,
             AnalyticsConsentDateKey,
+            AnalyticsConsentVersionKey,
+            AnalyticsDecisionKey,
+            AnalyticsConsentSourceKey,
+            AnalyticsConsentChangedDateKey,
+            "analytics",
             allowAnalytics,
-            analyticsConsent);
+            previousAnalytics,
+            previousDecisionValid,
+            timestamp,
+            sourceText);
 
-        WriteValue(
+        WriteConsent(
             AdsConsentKey,
             AdsConsentDateKey,
+            AdsConsentVersionKey,
+            AdsDecisionKey,
+            AdsConsentSourceKey,
+            AdsConsentChangedDateKey,
+            "ads",
             allowAds,
-            adsConsent);
+            previousAds,
+            previousDecisionValid,
+            timestamp,
+            sourceText);
 
+        /*
+         * Версия политики записывается только вместе с действующим
+         * решением текущей версии. Иначе PlayerPrefs содержал бы
+         * версию документов без самого решения.
+         */
         PlayerPrefs.SetInt(
             ConsentVersionKey,
             DocumentsVersion);
@@ -249,23 +508,39 @@ public static class PrivacyConsent3D
             (allowAnalytics ? "true" : "false") +
             ", ads=" +
             (allowAds ? "true" : "false") +
-            ", version=" + DocumentsVersion);
+            ", version=" + DocumentsVersion +
+            ", source=" + sourceText);
 
         AppMetricaBootstrap.ApplyAnalyticsConsent(allowAnalytics);
 
-        ApplyAdsConsent(allowAds, notifyManager: true);
+        /*
+         * Рекламному менеджеру сообщаем только о фактическом изменении:
+         * повторное сохранение того же значения не должно запускать
+         * повторную инициализацию/загрузку рекламы.
+         */
+        ApplyAdsConsent(
+            allowAds,
+            notifyManager:
+                !previousDecisionValid ||
+                previousAds != allowAds);
     }
 
     public static void SetAnalyticsConsent(bool value)
     {
         InitializeConsentState();
-        SaveDecision(value, hasDecision && adsConsent);
+        SaveDecision(
+            value,
+            hasDecision && adsConsent,
+            ConsentSource.Settings);
     }
 
     public static void SetAdsConsent(bool value)
     {
         InitializeConsentState();
-        SaveDecision(hasDecision && analyticsConsent, value);
+        SaveDecision(
+            hasDecision && analyticsConsent,
+            value,
+            ConsentSource.Settings);
     }
 
     public static void RevokeAnalyticsConsent()
@@ -280,36 +555,84 @@ public static class PrivacyConsent3D
 
     public static void RevokeAllConsent()
     {
-        SaveDecision(false, false);
+        SaveDecision(false, false, ConsentSource.Settings);
     }
 
     // =========================================================
     // ВНУТРЕННЕЕ
     // =========================================================
 
-    private static void WriteValue(
+    /// <summary>
+    /// Записывает решение по одному согласию.
+    /// Возвращает true, если решение фактически изменилось.
+    /// </summary>
+    private static bool WriteConsent(
         string valueKey,
         string dateKey,
+        string versionKey,
+        string decisionKey,
+        string sourceKey,
+        string changedDateKey,
+        string consentName,
         bool value,
-        bool previousValue)
+        bool previousValue,
+        bool previousDecisionValid,
+        string timestamp,
+        string sourceText)
     {
+        /*
+         * Новое решение фиксируется, если действующего решения текущей
+         * версии не было, либо если значение изменилось. Отказ — такое же
+         * решение, но не согласие.
+         */
         bool changed =
-            !PlayerPrefs.HasKey(valueKey) ||
+            !previousDecisionValid ||
             previousValue != value;
 
         PlayerPrefs.SetInt(valueKey, value ? 1 : 0);
 
         /*
-         * Дату изменения фиксируем только при фактическом изменении
-         * разрешения. Повторное сохранение того же значения не
-         * переписывает историю.
+         * Версия согласия и явное значение решения обновляются при каждой
+         * записи решения: они описывают действующее решение, а не историю.
          */
-        if (changed)
+        PlayerPrefs.SetInt(versionKey, DocumentsVersion);
+        PlayerPrefs.SetString(
+            decisionKey,
+            value ? DecisionGranted : DecisionDeclined);
+
+        if (!changed)
         {
-            PlayerPrefs.SetString(
-                dateKey,
-                DateTime.UtcNow.ToString("o"));
+            /*
+             * Пользователь не менял это решение: дата принятия,
+             * дата изменения, источник и журнал остаются прежними.
+             */
+            return false;
         }
+
+        PlayerPrefs.SetString(sourceKey, sourceText);
+        PlayerPrefs.SetString(changedDateKey, timestamp);
+
+        /*
+         * Дата принятия перезаписывается только при выдаче согласия.
+         * При отзыве сохраняется время последнего принятия (история),
+         * а время отзыва фиксируется отдельным ключом.
+         */
+        if (value)
+            PlayerPrefs.SetString(dateKey, timestamp);
+
+        AppendJournalEntry(
+            consentName,
+            value ? DecisionGranted : DecisionDeclined,
+            timestamp,
+            sourceText);
+
+        Debug.Log(
+            "[Privacy] " + consentName + " decision changed: " +
+            (value ? DecisionGranted : DecisionDeclined) +
+            " (" + sourceText + ", version "
+            + DocumentsVersion + ")");
+
+        return true;
     }
 
     /// <summary>
@@ -385,5 +708,135 @@ public static class PrivacyConsent3D
             RewardedAdsManager3D.Instance
                 .OnAdsConsentChanged(value);
         }
+    }
+
+    // =========================================================
+    // ЛОКАЛЬНЫЙ ЖУРНАЛ
+    // =========================================================
+
+    [Serializable]
+    private class ConsentJournalEntry
+    {
+        public string timestamp;
+        public string consent;
+        public string decision;
+        public int version;
+        public string source;
+    }
+
+    [Serializable]
+    private class ConsentJournalData
+    {
+        public List<ConsentJournalEntry> entries =
+            new List<ConsentJournalEntry>();
+    }
+
+    private static void AppendJournalEntry(
+        string consentName,
+        string decision,
+        string timestamp,
+        string sourceText)
+    {
+        ConsentJournalData data = LoadJournal();
+
+        data.entries.Add(
+            new ConsentJournalEntry
+            {
+                timestamp = timestamp,
+                consent = consentName,
+                decision = decision,
+                version = DocumentsVersion,
+                source = sourceText
+            });
+
+        while (data.entries.Count > MaxJournalEntries)
+            data.entries.RemoveAt(0);
+
+        PlayerPrefs.SetString(
+            ConsentJournalKey,
+            JsonUtility.ToJson(data));
+    }
+
+    private static ConsentJournalData LoadJournal()
+    {
+        string raw = PlayerPrefs.GetString(
+            ConsentJournalKey,
+            string.Empty);
+
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            try
+            {
+                ConsentJournalData parsed =
+                    JsonUtility.FromJson<ConsentJournalData>(raw);
+
+                if (parsed != null &&
+                    parsed.entries != null)
+                {
+                    return parsed;
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(
+                    "[Privacy] Consent journal is corrupted and " +
+                    "will be restarted: " + exception.Message);
+            }
+        }
+
+        return new ConsentJournalData();
+    }
+
+    // =========================================================
+    // ХЕЛПЕРЫ
+    // =========================================================
+
+    private static string DescribeSource(ConsentSource source)
+    {
+        switch (source)
+        {
+            case ConsentSource.FirstRun:
+                return SourceFirstRun;
+
+            case ConsentSource.Settings:
+                return SourceSettings;
+
+            default:
+                return SourceSettings;
+        }
+    }
+
+    private static ConsentSource ParseSource(string value)
+    {
+        if (value == SourceFirstRun)
+            return ConsentSource.FirstRun;
+
+        if (value == SourceSettings)
+            return ConsentSource.Settings;
+
+        return ConsentSource.Unspecified;
+    }
+
+    private static string DescribeStoredDecision(
+        string decisionKey,
+        string valueKey)
+    {
+        string decision =
+            PlayerPrefs.GetString(decisionKey, string.Empty);
+
+        if (!string.IsNullOrEmpty(decision))
+            return decision;
+
+        return PlayerPrefs.GetInt(valueKey, 0) == 1
+            ? DecisionGranted
+            : DecisionDeclined;
+    }
+
+    private static string DescribeStoredSource(string sourceKey)
+    {
+        string source =
+            PlayerPrefs.GetString(sourceKey, string.Empty);
+
+        return string.IsNullOrEmpty(source) ? "unknown" : source;
     }
 }

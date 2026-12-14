@@ -33,6 +33,8 @@ public class RewardedAdsConsentPlayModeTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_AnalyticsConsentVersion",
+        "SafeZone_AdsConsentVersion",
         "SafeZone_PrivacyConsent"
     };
 
@@ -40,11 +42,20 @@ public class RewardedAdsConsentPlayModeTests
     {
         "SafeZone_AnalyticsConsentDate",
         "SafeZone_AdsConsentDate",
+        "SafeZone_AnalyticsDecision",
+        "SafeZone_AdsDecision",
+        "SafeZone_AnalyticsConsentSource",
+        "SafeZone_AdsConsentSource",
+        "SafeZone_AnalyticsConsentChangedDate",
+        "SafeZone_AdsConsentChangedDate",
+        "SafeZone_ConsentJournal",
         "SafeZone_PrivacyConsentDate"
     };
 
     private Type managerType;
     private Type consentType;
+
+    private int documentsVersion;
 
     private Component manager;
     private GameObject managerGo;
@@ -115,6 +126,10 @@ public class RewardedAdsConsentPlayModeTests
         Assert.IsNotNull(
             consentType,
             "PrivacyConsent3D не найден в Assembly-CSharp.");
+
+        documentsVersion = (int)consentType
+            .GetField("DocumentsVersion", StaticFlags)
+            .GetValue(null);
 
         consentReset = consentType.GetMethod(
             "ResetStaticState", StaticFlags);
@@ -250,7 +265,9 @@ public class RewardedAdsConsentPlayModeTests
 
         PlayerPrefs.SetInt("SafeZone_AnalyticsConsent", 1);
         PlayerPrefs.SetInt("SafeZone_AdsConsent", 1);
-        PlayerPrefs.SetInt("SafeZone_PrivacyConsentVersion", 5);
+        PlayerPrefs.SetInt(
+            "SafeZone_PrivacyConsentVersion",
+            documentsVersion);
         PlayerPrefs.Save();
 
         ReloadConsent();
@@ -846,6 +863,58 @@ public class RewardedAdsConsentPlayModeTests
     }
 
     // =========================================================
+    // 11. НАГРАДА НЕ ВЫДАЁТСЯ ПОВТОРНО
+    // =========================================================
+
+    [UnityTest]
+    public IEnumerator Reward_GrantedAtMostOncePerShow()
+    {
+        SetField("isShowing", true);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        InvokeRewarded();
+        InvokeRewarded();
+
+        Assert.IsTrue(Bool("rewardEarned"));
+
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(
+            1,
+            successCalls,
+            "Награда за один показ выдаётся не более одного раза.");
+        Assert.AreEqual(0, failureCalls);
+    }
+
+    [UnityTest]
+    public IEnumerator Reward_AfterRevokeAndReAllow_StillBlockedForOldShow()
+    {
+        SetField("isShowing", true);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        SetAdsConsent(false);
+        CallConsent(false);
+
+        SetAdsConsent(true);
+        CallConsent(true);
+
+        InvokeRewarded();
+
+        Assert.IsFalse(
+            Bool("rewardEarned"),
+            "Поздняя награда после отзыва не должна начисляться.");
+
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(0, successCalls);
+        Assert.AreEqual(1, failureCalls);
+    }
+
+    // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
 
@@ -973,6 +1042,14 @@ public class RewardedAdsConsentPlayModeTests
 
     private void SetConsentPrefs(bool analytics, bool ads)
     {
+        /*
+         * Сырые значения без расширенных метаданных: так выглядит
+         * решение, записанное без новых полей. Метаданные удаляем,
+         * чтобы тест не смешивал их с прошлым тестом (противоречивые
+         * метаданные по правилам PrivacyConsent3D обнуляют решение).
+         */
+        ClearConsentMetadata();
+
         PlayerPrefs.SetInt(
             "SafeZone_AnalyticsConsent",
             analytics ? 1 : 0);
@@ -983,11 +1060,24 @@ public class RewardedAdsConsentPlayModeTests
 
         PlayerPrefs.SetInt(
             "SafeZone_PrivacyConsentVersion",
-            5);
+            documentsVersion);
 
         PlayerPrefs.Save();
 
         ReloadConsent();
+    }
+
+    private static void ClearConsentMetadata()
+    {
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsConsentVersion");
+        PlayerPrefs.DeleteKey("SafeZone_AdsConsentVersion");
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsDecision");
+        PlayerPrefs.DeleteKey("SafeZone_AdsDecision");
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsConsentSource");
+        PlayerPrefs.DeleteKey("SafeZone_AdsConsentSource");
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsConsentChangedDate");
+        PlayerPrefs.DeleteKey("SafeZone_AdsConsentChangedDate");
+        PlayerPrefs.DeleteKey("SafeZone_ConsentJournal");
     }
 
     private void SetAdsConsent(bool allowed)

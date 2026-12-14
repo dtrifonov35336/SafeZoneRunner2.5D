@@ -16,12 +16,31 @@ public static class AppMetricaBootstrap
 
     private static bool isInitialized;
 
+    /*
+     * true, пока приложение находится на этапе запуска (до загрузки
+     * первой сцены). Нужно, чтобы отличить активацию SDK на старте
+     * от активации после выдачи согласия внутри сессии.
+     */
+    private static bool startupPhase = true;
+
     /// <summary>
     /// Диагностический счётчик успешных активаций AppMetrica.
     /// Нужен для проверки, что смена согласий не вызывает повторную
     /// активацию SDK. Не является доказательством сетевого поведения.
     /// </summary>
     public static int ActivationCount { get; private set; }
+
+    /// <summary>
+    /// Диагностический признак намерения приложения отправлять данные.
+    /// Отражает только решение приложения (SetDataSendingEnabled),
+    /// а не фактическое сетевое поведение SDK.
+    /// </summary>
+    public static bool IsSendingEnabled { get; private set; } = true;
+
+    /// <summary>
+    /// true, если AppMetrica уже активирована в этом запуске приложения.
+    /// </summary>
+    public static bool IsActivated => isInitialized;
 
     /*
      * Сброс при отключённом Domain Reload: статическое состояние
@@ -34,6 +53,20 @@ public static class AppMetricaBootstrap
         isInitialized = false;
         ActivationCount = 0;
         TrackedEventCount = 0;
+        IsSendingEnabled = true;
+        startupPhase = true;
+    }
+
+    /*
+     * После загрузки первой сцены любые новые согласия считаются
+     * выданными внутри сессии: стартовое событие game_started для них
+     * не отправляется.
+     */
+    [RuntimeInitializeOnLoadMethod(
+        RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void EndStartupPhase()
+    {
+        startupPhase = false;
     }
 
     [RuntimeInitializeOnLoadMethod(
@@ -54,7 +87,11 @@ public static class AppMetricaBootstrap
             return;
         }
 
-        ActivateInternal();
+        /*
+         * Активация на старте приложения: только в этом случае
+         * отправляется контрольное событие game_started.
+         */
+        ActivateInternal(duringStartup: true);
     }
 
     /// <summary>
@@ -74,6 +111,8 @@ public static class AppMetricaBootstrap
     {
         if (!consent)
         {
+            IsSendingEnabled = false;
+
             if (!isInitialized)
                 return;
 
@@ -99,9 +138,18 @@ public static class AppMetricaBootstrap
             return;
         }
 
+        IsSendingEnabled = true;
+
         if (!isInitialized)
         {
-            ActivateInternal();
+            /*
+             * Согласие выдано уже после запуска приложения. SDK
+             * активируется один раз, но стартовое событие game_started
+             * не отправляется: текущий запуск начался без согласия.
+             * Если согласие уже было при запуске (startupPhase),
+             * поведение остаётся прежним — активация на старте.
+             */
+            ActivateInternal(duringStartup: startupPhase);
             return;
         }
 
@@ -152,7 +200,7 @@ public static class AppMetricaBootstrap
         };
     }
 
-    private static void ActivateInternal()
+    private static void ActivateInternal(bool duringStartup)
     {
         if (isInitialized)
             return;
@@ -180,9 +228,24 @@ public static class AppMetricaBootstrap
 
             isInitialized = true;
             ActivationCount++;
+            IsSendingEnabled = true;
 
-            // Контрольное событие при запуске игры.
-            AppMetrica.ReportEvent("game_started");
+            /*
+             * game_started отправляется только при активации на старте
+             * приложения. При активации после выдачи согласия внутри
+             * сессии стартовое событие не отправляется, чтобы не
+             * создавать событие, которого не было.
+             */
+            if (duringStartup)
+            {
+                AppMetrica.ReportEvent("game_started");
+            }
+            else
+            {
+                Debug.Log(
+                    "[Privacy] AppMetrica activated after consent in the " +
+                    "current session; game_started is not reported");
+            }
 
 #if DEVELOPMENT_BUILD
             // Для тестовой сборки — отправить накопленные события
@@ -206,10 +269,13 @@ public static class AppMetricaBootstrap
 
         isInitialized = true;
         ActivationCount++;
+        IsSendingEnabled = true;
 
         Debug.Log(
             "[Privacy] AppMetrica initialized with minimal " +
-            "auto-collection (editor stub)");
+            "auto-collection (" +
+            (duringStartup ? "startup" : "after consent") +
+            ", editor stub)");
 
 #endif
     }
@@ -224,6 +290,7 @@ public static class AppMetricaBootstrap
     public static void TrackEvent(string eventName)
     {
         if (!isInitialized ||
+            !IsSendingEnabled ||
             !PrivacyConsent3D.HasAnalyticsConsent ||
             string.IsNullOrWhiteSpace(eventName))
         {
@@ -242,6 +309,7 @@ public static class AppMetricaBootstrap
         string jsonValue)
     {
         if (!isInitialized ||
+            !IsSendingEnabled ||
             !PrivacyConsent3D.HasAnalyticsConsent ||
             string.IsNullOrWhiteSpace(eventName))
         {

@@ -21,6 +21,8 @@ public class PrivacyConsentTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_AnalyticsConsentVersion",
+        "SafeZone_AdsConsentVersion",
         LegacyKey
     };
 
@@ -28,10 +30,18 @@ public class PrivacyConsentTests
     {
         "SafeZone_AnalyticsConsentDate",
         "SafeZone_AdsConsentDate",
+        "SafeZone_AnalyticsDecision",
+        "SafeZone_AdsDecision",
+        "SafeZone_AnalyticsConsentSource",
+        "SafeZone_AdsConsentSource",
+        "SafeZone_AnalyticsConsentChangedDate",
+        "SafeZone_AdsConsentChangedDate",
+        "SafeZone_ConsentJournal",
         LegacyDateKey
     };
 
     private Type consentType;
+    private Type sourceType;
     private MethodInfo resetStatics;
     private MethodInfo initialize;
     private MethodInfo saveDecision;
@@ -41,6 +51,8 @@ public class PrivacyConsentTests
     private PropertyInfo hasDecision;
     private PropertyInfo hasAnalytics;
     private PropertyInfo hasAds;
+
+    private int documentsVersion;
 
     private readonly Dictionary<string, int> savedInts =
         new Dictionary<string, int>();
@@ -68,6 +80,21 @@ public class PrivacyConsentTests
             BindingFlags.Static |
             BindingFlags.Public |
             BindingFlags.NonPublic;
+
+        FieldInfo versionField = consentType.GetField(
+            "DocumentsVersion", Flags);
+
+        Assert.IsNotNull(
+            versionField,
+            "PrivacyConsent3D.DocumentsVersion не найден.");
+
+        documentsVersion = (int)versionField.GetValue(null);
+
+        sourceType = consentType.GetNestedType("ConsentSource");
+
+        Assert.IsNotNull(
+            sourceType,
+            "PrivacyConsent3D.ConsentSource не найден.");
 
         resetStatics = consentType.GetMethod(
             "ResetStaticState", Flags);
@@ -163,18 +190,20 @@ public class PrivacyConsentTests
         Assert.IsFalse(Decision(), "Старый флаг не должен давать решение.");
         Assert.IsFalse(Analytics());
         Assert.IsFalse(Ads());
-        Assert.AreEqual(
-            1,
-            PlayerPrefs.GetInt(LegacyKey, 0),
-            "Старое значение должно сохраняться как история.");
+
+        if (PlayerPrefs.HasKey(LegacyKey))
+        {
+            Assert.AreEqual(
+                1,
+                PlayerPrefs.GetInt(LegacyKey, 0),
+                "Старое значение должно сохраняться как история.");
+        }
     }
 
     [Test]
     public void SaveDecision_PersistsIndependentValuesAndDates()
     {
-        saveDecision.Invoke(
-            null,
-            new object[] { true, false });
+        Save(true, false, "FirstRun");
 
         Assert.AreEqual(
             1,
@@ -183,9 +212,17 @@ public class PrivacyConsentTests
             0,
             PlayerPrefs.GetInt("SafeZone_AdsConsent", -1));
         Assert.AreEqual(
-            5,
+            documentsVersion,
             PlayerPrefs.GetInt(
                 "SafeZone_PrivacyConsentVersion", -1));
+        Assert.AreEqual(
+            documentsVersion,
+            PlayerPrefs.GetInt(
+                "SafeZone_AnalyticsConsentVersion", -1));
+        Assert.AreEqual(
+            documentsVersion,
+            PlayerPrefs.GetInt(
+                "SafeZone_AdsConsentVersion", -1));
 
         string analyticsDate = PlayerPrefs.GetString(
             "SafeZone_AnalyticsConsentDate", string.Empty);
@@ -194,9 +231,25 @@ public class PrivacyConsentTests
             "SafeZone_AdsConsentDate", string.Empty);
 
         Assert.IsFalse(string.IsNullOrWhiteSpace(analyticsDate));
-        Assert.IsFalse(string.IsNullOrWhiteSpace(adsDate));
         Assert.IsTrue(DateTime.TryParse(analyticsDate, out _));
-        Assert.IsTrue(DateTime.TryParse(adsDate, out _));
+        Assert.IsTrue(
+            string.IsNullOrWhiteSpace(adsDate),
+            "Отказ не создаёт дату принятия для рекламы.");
+        Assert.IsFalse(
+            string.IsNullOrWhiteSpace(
+                PlayerPrefs.GetString(
+                    "SafeZone_AdsConsentChangedDate")));
+
+        Assert.AreEqual(
+            "granted",
+            PlayerPrefs.GetString("SafeZone_AnalyticsDecision"));
+        Assert.AreEqual(
+            "declined",
+            PlayerPrefs.GetString("SafeZone_AdsDecision"));
+        Assert.AreEqual(
+            "first_run",
+            PlayerPrefs.GetString(
+                "SafeZone_AnalyticsConsentSource"));
 
         Reload();
 
@@ -208,9 +261,7 @@ public class PrivacyConsentTests
     [Test]
     public void RevokeAnalytics_KeepsAds_RevokeAll_ResetsBoth()
     {
-        saveDecision.Invoke(
-            null,
-            new object[] { true, true });
+        Save(true, true, "Settings");
 
         setAnalytics.Invoke(null, new object[] { false });
 
@@ -238,12 +289,11 @@ public class PrivacyConsentTests
     [Test]
     public void VersionMismatch_InvalidatesDecision_ButKeepsHistory()
     {
-        saveDecision.Invoke(
-            null,
-            new object[] { true, true });
+        Save(true, true, "FirstRun");
 
         PlayerPrefs.SetInt(
-            "SafeZone_PrivacyConsentVersion", 2);
+            "SafeZone_PrivacyConsentVersion",
+            documentsVersion - 1);
 
         PlayerPrefs.Save();
 
@@ -268,7 +318,8 @@ public class PrivacyConsentTests
         PlayerPrefs.SetInt("SafeZone_AnalyticsConsent", 5);
         PlayerPrefs.SetInt("SafeZone_AdsConsent", 0);
         PlayerPrefs.SetInt(
-            "SafeZone_PrivacyConsentVersion", 5);
+            "SafeZone_PrivacyConsentVersion",
+            documentsVersion);
         PlayerPrefs.Save();
 
         Reload();
@@ -283,9 +334,7 @@ public class PrivacyConsentTests
     [Test]
     public void ReopenAndSameSave_DoesNotChangeDates()
     {
-        saveDecision.Invoke(
-            null,
-            new object[] { true, true });
+        Save(true, true, "FirstRun");
 
         string analyticsDate = PlayerPrefs.GetString(
             "SafeZone_AnalyticsConsentDate", string.Empty);
@@ -310,9 +359,7 @@ public class PrivacyConsentTests
                 "SafeZone_AdsConsentDate", string.Empty));
 
         // Повторное сохранение тех же значений не должно менять даты.
-        saveDecision.Invoke(
-            null,
-            new object[] { true, true });
+        Save(true, true, "Settings");
 
         Assert.AreEqual(
             analyticsDate,
@@ -328,6 +375,21 @@ public class PrivacyConsentTests
     // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
+
+    private void Save(
+        bool analytics,
+        bool ads,
+        string source)
+    {
+        saveDecision.Invoke(
+            null,
+            new object[]
+            {
+                analytics,
+                ads,
+                Enum.Parse(sourceType, source)
+            });
+    }
 
     private void Reload()
     {

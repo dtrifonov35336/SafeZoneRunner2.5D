@@ -31,6 +31,8 @@ public class PrivacySettingsUiPlayModeTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_AnalyticsConsentVersion",
+        "SafeZone_AdsConsentVersion",
         "SafeZone_PrivacyConsent"
     };
 
@@ -38,12 +40,21 @@ public class PrivacySettingsUiPlayModeTests
     {
         "SafeZone_AnalyticsConsentDate",
         "SafeZone_AdsConsentDate",
+        "SafeZone_AnalyticsDecision",
+        "SafeZone_AdsDecision",
+        "SafeZone_AnalyticsConsentSource",
+        "SafeZone_AdsConsentSource",
+        "SafeZone_AnalyticsConsentChangedDate",
+        "SafeZone_AdsConsentChangedDate",
+        "SafeZone_ConsentJournal",
         "SafeZone_PrivacyConsentDate"
     };
 
     private Type policyType;
     private Type consentType;
     private Type toggleType;
+
+    private int documentsVersion;
 
     private MethodInfo consentReset;
     private MethodInfo consentInitialize;
@@ -78,6 +89,10 @@ public class PrivacySettingsUiPlayModeTests
         Assert.IsNotNull(policyType, "PrivacyPolicy3D не найден.");
         Assert.IsNotNull(consentType, "PrivacyConsent3D не найден.");
         Assert.IsNotNull(toggleType, "PrivacyToggle3D не найден.");
+
+        documentsVersion = (int)consentType
+            .GetField("DocumentsVersion", StaticFlags)
+            .GetValue(null);
 
         consentReset = consentType.GetMethod(
             "ResetStaticState", StaticFlags);
@@ -601,6 +616,8 @@ public class PrivacySettingsUiPlayModeTests
         bool analytics,
         bool ads)
     {
+        ClearConsentMetadata();
+
         PlayerPrefs.SetInt(
             "SafeZone_AnalyticsConsent",
             analytics ? 1 : 0);
@@ -611,11 +628,24 @@ public class PrivacySettingsUiPlayModeTests
 
         PlayerPrefs.SetInt(
             "SafeZone_PrivacyConsentVersion",
-            5);
+            documentsVersion);
 
         PlayerPrefs.Save();
 
         ReloadConsent();
+    }
+
+    private static void ClearConsentMetadata()
+    {
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsConsentVersion");
+        PlayerPrefs.DeleteKey("SafeZone_AdsConsentVersion");
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsDecision");
+        PlayerPrefs.DeleteKey("SafeZone_AdsDecision");
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsConsentSource");
+        PlayerPrefs.DeleteKey("SafeZone_AdsConsentSource");
+        PlayerPrefs.DeleteKey("SafeZone_AnalyticsConsentChangedDate");
+        PlayerPrefs.DeleteKey("SafeZone_AdsConsentChangedDate");
+        PlayerPrefs.DeleteKey("SafeZone_ConsentJournal");
     }
 
     private void ReloadConsent()
