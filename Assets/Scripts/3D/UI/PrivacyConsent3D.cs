@@ -196,6 +196,20 @@ public static class PrivacyConsent3D
     private static bool adsConsent;
     private static bool sdksApplied;
 
+    /*
+     * true только после того, как приложение впервые передало
+     * privacy-настройки рекламному SDK Yandex Mobile Ads.
+     *
+     * Это НЕ признак инициализации SDK: при отключённой автоматической
+     * инициализации (манифест) сам SDK инициализируется перед первым
+     * рекламным запросом. До первого разрешения рекламы приложение
+     * не трогает классы Yandex SDK вообще.
+     *
+     * В редакторе значение выставляется как диагностическое: реального
+     * нативного SDK там нет. Используется в тестах порядка инициализации.
+     */
+    public static bool IsYandexAdsPrivacyApplied { get; private set; }
+
     public static bool HasAnalyticsConsent
     {
         get
@@ -381,6 +395,7 @@ public static class PrivacyConsent3D
         hasDecision = false;
         analyticsConsent = false;
         adsConsent = false;
+        IsYandexAdsPrivacyApplied = false;
     }
 
     [RuntimeInitializeOnLoadMethod(
@@ -914,8 +929,18 @@ public static class PrivacyConsent3D
     }
 
     /// <summary>
-    /// Отключает автоматическую отчётность Yandex Mobile Ads
-    /// в AppMetrica. Это не отключает рекламные запросы и показ.
+    /// Отключает встроенную в Yandex Mobile Ads отчётность рекламного SDK
+    /// в AppMetrica (собственный AppMetrica library adapter рекламного SDK).
+    ///
+    /// Это НЕ управление AppMetrica приложения:
+    ///  * AppMetrica приложения активируется только через
+    ///    AppMetricaBootstrap и только при аналитическом согласии;
+    ///  * здесь отключается встроенная отчётность рекламного SDK.
+    /// Метод `setAppAdAnalyticsReporting` присутствует в
+    /// Yandex Mobile Ads Android 8.5.0 (проверено по составу AAR).
+    /// Манифест дополнительно содержит
+    /// com.yandex.mobile.ads.APPMETRICA_ANALYTICS_ENABLED=false.
+    /// Метод не отключает загрузку и показ рекламы.
     /// </summary>
     private static void DisableYandexAdAnalyticsReporter()
     {
@@ -943,42 +968,109 @@ public static class PrivacyConsent3D
 #endif
     }
 
-    private static void ApplyAdsConsent(
-        bool value,
-        bool notifyManager)
+    /// <summary>
+    /// Подготавливает рекламный SDK Yandex Mobile Ads к работе:
+    /// выставляет privacy-настройки до первого рекламного запроса.
+    ///
+    /// Вызывается из RewardedAdsManager3D непосредственно перед созданием
+    /// RewardedAdLoader / первым запросом рекламы. Для Unknown, Minor и
+    /// Adult без действующего рекламного согласия метод ничего не делает
+    /// и не трогает классы Yandex SDK.
+    /// </summary>
+    public static void PrepareYandexAdsSdkForUse()
+    {
+        InitializeConsentState();
+
+        if (CurrentAgeCategory != AgeCategory.Adult ||
+            !HasAdsConsent)
+        {
+            Debug.LogWarning(
+                "[Privacy] Yandex SDK preparation blocked: " +
+                "age=" + CurrentAgeCategory +
+                ", adsConsent=" +
+                (hasDecision && adsConsent));
+
+            return;
+        }
+
+        ApplyYandexAdsPrivacy(true);
+    }
+
+    /*
+     * Передаёт privacy-настройки рекламному SDK Yandex Mobile Ads.
+     *
+     * Один раз (перед первым использованием SDK) отключается встроенная
+     * AppMetrica-отчётность рекламного SDK, затем выставляется
+     * SetUserConsent. Автоматическая инициализация Yandex SDK отключена
+     * в AndroidManifest.xml, поэтому SDK инициализируется только перед
+     * первым рекламным запросом — уже после этого вызова.
+     *
+     * В редакторе выставляется только диагностический флаг.
+     */
+    private static void ApplyYandexAdsPrivacy(bool consent)
     {
 #if UNITY_ANDROID && !UNITY_EDITOR
-        /*
-         * Это внутренняя отчётность рекламного SDK, а не AppMetrica
-         * приложения. Она управляется отдельно и не должна зависеть
-         * от переключателя аналитики приложения.
-         *
-         * Манифест также содержит
-         * com.yandex.mobile.ads.APPMETRICA_ANALYTICS_ENABLED=false:
-         * этого достаточно, чтобы SDK не активировал собственный
-         * AppMetrica library adapter. Вызов ниже дополнительно
-         * выключает автоматические ad-события на уровне API.
-         */
-        DisableYandexAdAnalyticsReporter();
+        if (!IsYandexAdsPrivacyApplied)
+        {
+            DisableYandexAdAnalyticsReporter();
+        }
 
         try
         {
-            YandexMobileAds.YandexAds.SetUserConsent(value);
+            YandexMobileAds.YandexAds.SetUserConsent(consent);
             Debug.Log(
-                "[Privacy] Yandex consent applied: " +
-                (value ? "true" : "false"));
+                "[Privacy] Yandex privacy applied: consent=" +
+                (consent ? "true" : "false"));
         }
         catch (Exception exception)
         {
             Debug.LogError(
-                "[Privacy] Failed to apply Yandex consent: " +
+                "[Privacy] Failed to apply Yandex privacy: " +
                 exception);
         }
 #else
         Debug.Log(
-            "[Privacy] Yandex consent applied (editor stub): " +
-            (value ? "true" : "false"));
+            "[Privacy] Yandex privacy applied (editor stub): consent=" +
+            (consent ? "true" : "false"));
 #endif
+
+        IsYandexAdsPrivacyApplied = true;
+    }
+
+    /*
+     * Применяет состояние рекламного согласия к SDK.
+     *
+     * До первого явного рекламного согласия (Adult + adsConsent=true)
+     * приложение не трогает Yandex SDK вообще: ни SetUserConsent,
+     * ни setAppAdAnalyticsReporting, ни загрузчики. Это возможно, потому
+     * что автоматическая инициализация Yandex SDK отключена в манифесте,
+     * а privacy-настройки передаются до первого запроса рекламы.
+     *
+     * Если SDK уже использовался в этой сессии (повторное согласие или
+     * отзыв), privacy-состояние обновляется явно.
+     */
+    private static void ApplyAdsConsent(
+        bool value,
+        bool notifyManager)
+    {
+        bool canUseOptionalAds =
+            CurrentAgeCategory == AgeCategory.Adult &&
+            hasDecision &&
+            adsConsent;
+
+        if (value && canUseOptionalAds)
+        {
+            ApplyYandexAdsPrivacy(true);
+        }
+        else if (IsYandexAdsPrivacyApplied)
+        {
+            ApplyYandexAdsPrivacy(false);
+        }
+        else
+        {
+            Debug.Log(
+                "[Privacy] Yandex SDK is not engaged before ads consent");
+        }
 
         if (notifyManager &&
             RewardedAdsManager3D.Instance != null)

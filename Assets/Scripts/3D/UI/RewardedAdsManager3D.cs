@@ -208,7 +208,18 @@ public class RewardedAdsManager3D : MonoBehaviour
         }
 
         if (rewardedAdLoader == null)
+        {
+            /*
+             * Privacy-настройки рекламного SDK выставляются до создания
+             * загрузчика и первого рекламного запроса. Автоматическая
+             * инициализация Yandex SDK отключена в AndroidManifest.xml,
+             * поэтому SDK инициализируется только здесь или при первом
+             * LoadAd.
+             */
+            PrivacyConsent3D.PrepareYandexAdsSdkForUse();
+
             rewardedAdLoader = new RewardedAdLoader();
+        }
 
         adsInitialized = true;
 
@@ -874,8 +885,12 @@ public class RewardedAdsManager3D : MonoBehaviour
     }
 
     /// <summary>
-    /// Рекламные события отправляются только при действующем согласии
-    /// на рекламу. За согласие на аналитику по-прежнему отвечает
+    /// Отправляет рекламное событие приложения в AppMetrica приложения
+    /// через AppMetricaBootstrap.TrackEvent.
+    ///
+    /// Это НЕ встроенная AppMetrica-отчётность рекламного SDK Yandex
+    /// (она отключена отдельно). Событие уходит только при действующем
+    /// согласии на рекламу; согласие на аналитику проверяется внутри
     /// AppMetricaBootstrap.TrackEvent.
     ///
     /// Возвращает true, если событие передано в AppMetricaBootstrap.

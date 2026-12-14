@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SafeZone Runner: исключение локальных данных согласий и возрастной
+  категории из резервного копирования и переноса между устройствами
+  (Android 12+).
+
+  Причина: возрастная категория, согласия, даты, источник решения и
+  локальный журнал хранятся в PlayerPrefs. Unity хранит все PlayerPrefs
+  в одном файле SharedPreferences, поэтому исключается домен sharedpref
+  целиком. Игровой прогресс из PlayerPrefs также не переносится.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

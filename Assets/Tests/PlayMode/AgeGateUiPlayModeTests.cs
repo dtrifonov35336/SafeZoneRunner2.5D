@@ -64,14 +64,18 @@ public class AgeGateUiPlayModeTests
 
     private MethodInfo consentReset;
     private MethodInfo consentInitialize;
+    private MethodInfo consentSetAge;
+    private MethodInfo consentSaveDecision;
     private MethodInfo appResetStatics;
     private MethodInfo appTrackEvent;
+    private Type sourceType;
 
     private PropertyInfo consentHasAnalytics;
     private PropertyInfo consentHasAds;
     private PropertyInfo consentHasDecision;
     private PropertyInfo currentAge;
     private PropertyInfo journalJson;
+    private PropertyInfo yandexPrivacyApplied;
     private PropertyInfo appActivationCount;
     private PropertyInfo appTrackedCount;
     private PropertyInfo toggleIsOn;
@@ -116,6 +120,8 @@ public class AgeGateUiPlayModeTests
 
         ageType = consentType.GetNestedType("AgeCategory");
         Assert.IsNotNull(ageType, "AgeCategory не найден.");
+        sourceType = consentType.GetNestedType("ConsentSource");
+        Assert.IsNotNull(sourceType, "ConsentSource не найден.");
 
         documentsVersion = (int)consentType
             .GetField("DocumentsVersion", StaticFlags)
@@ -128,6 +134,10 @@ public class AgeGateUiPlayModeTests
             "ResetStaticState", StaticFlags);
         consentInitialize = consentType.GetMethod(
             "InitializeConsentState", StaticFlags);
+        consentSetAge = consentType.GetMethod(
+            "SetAgeCategory", StaticFlags);
+        consentSaveDecision = consentType.GetMethod(
+            "SaveDecision", StaticFlags);
 
         Type appMetricaType = Type.GetType(
             "AppMetricaBootstrap, Assembly-CSharp");
@@ -157,6 +167,8 @@ public class AgeGateUiPlayModeTests
             "CurrentAgeCategory", StaticFlags);
         journalJson = consentType.GetProperty(
             "ConsentJournalJson", StaticFlags);
+        yandexPrivacyApplied = consentType.GetProperty(
+            "IsYandexAdsPrivacyApplied", StaticFlags);
 
         toggleIsOn = toggleType.GetProperty("IsOn");
 
@@ -177,6 +189,8 @@ public class AgeGateUiPlayModeTests
 
         Assert.IsNotNull(consentReset);
         Assert.IsNotNull(consentInitialize);
+        Assert.IsNotNull(consentSetAge);
+        Assert.IsNotNull(consentSaveDecision);
         Assert.IsNotNull(appResetStatics);
         Assert.IsNotNull(appTrackEvent);
         Assert.IsNotNull(appActivationCount);
@@ -186,6 +200,7 @@ public class AgeGateUiPlayModeTests
         Assert.IsNotNull(consentHasDecision);
         Assert.IsNotNull(currentAge);
         Assert.IsNotNull(journalJson);
+        Assert.IsNotNull(yandexPrivacyApplied);
         Assert.IsNotNull(toggleIsOn);
         Assert.IsNotNull(mTryBeginLoad);
         Assert.IsNotNull(fAdsInitialized);
@@ -373,6 +388,128 @@ public class AgeGateUiPlayModeTests
         Assert.IsNull(
             fRewardedAdLoader.GetValue(manager),
             "Для Minor загрузчик рекламы не должен создаваться.");
+
+        yield return null;
+    }
+
+    // =========================================================
+    // 1.1. PRIVACY-ГЕЙТ YANDEX MOBILE ADS
+    // =========================================================
+
+    [UnityTest]
+    public IEnumerator Unknown_DoesNotPrepareYandexAdsOrManager()
+    {
+        ClearPrefs();
+        SyncConsent();
+
+        Assert.IsFalse(YandexApplied);
+
+        Component manager = CreateManager();
+
+        Assert.IsFalse(
+            (bool)fAdsInitialized.GetValue(manager),
+            "Для Unknown рекламный SDK не должен инициализироваться.");
+        Assert.IsNull(
+            fRewardedAdLoader.GetValue(manager),
+            "Для Unknown загрузчик создаваться не должен.");
+        Assert.IsFalse(TryBeginLoad(manager));
+
+        yield return null;
+    }
+
+    [UnityTest]
+    public IEnumerator Minor_DoesNotPrepareYandexAds()
+    {
+        ClearPrefs();
+        SetAgeValue("Minor");
+        SyncConsent();
+
+        Assert.IsFalse(YandexApplied);
+        Assert.IsFalse((bool)consentHasAds.GetValue(null));
+
+        Component manager = CreateManager();
+
+        Assert.IsFalse((bool)fAdsInitialized.GetValue(manager));
+        Assert.IsFalse(TryBeginLoad(manager));
+
+        yield return null;
+    }
+
+    [UnityTest]
+    public IEnumerator AdultWithoutAdsConsent_DoesNotPrepareYandexAds()
+    {
+        ClearPrefs();
+        SetAgeValue("Adult");
+        SyncConsent();
+
+        Assert.IsFalse(YandexApplied);
+
+        Component manager = CreateManager();
+
+        Assert.IsFalse((bool)fAdsInitialized.GetValue(manager));
+        Assert.IsFalse(TryBeginLoad(manager));
+        Assert.IsFalse(YandexApplied);
+
+        yield return null;
+    }
+
+    [UnityTest]
+    public IEnumerator AdultAnalyticsOnly_DoesNotPrepareYandexAds()
+    {
+        ClearPrefs();
+        SetAgeValue("Adult");
+        SeedDecision(analytics: true, ads: false);
+
+        Assert.IsTrue(
+            (bool)consentHasAnalytics.GetValue(null));
+        Assert.IsFalse(
+            (bool)consentHasAds.GetValue(null));
+        Assert.IsFalse(
+            YandexApplied,
+            "Аналитическое согласие не должно включать рекламный SDK.");
+
+        yield return null;
+    }
+
+    [UnityTest]
+    public IEnumerator AdultAdsConsent_PreparesYandexPrivacyAndAllowsGate()
+    {
+        ClearPrefs();
+        SetAgeValue("Adult");
+        SeedDecision(analytics: false, ads: true);
+
+        Assert.IsTrue(
+            (bool)consentHasAds.GetValue(null));
+        Assert.IsTrue(
+            YandexApplied,
+            "Перед использованием рекламы privacy-настройки должны быть переданы.");
+
+        Component manager = CreateManager();
+
+        Assert.IsTrue(TryBeginLoad(manager));
+
+        yield return null;
+    }
+
+    [UnityTest]
+    public IEnumerator RevokeAds_BlocksGateButPrivacyRemainsApplied()
+    {
+        ClearPrefs();
+        SetAgeValue("Adult");
+        SeedDecision(analytics: true, ads: true);
+
+        Component manager = CreateManager();
+        Assert.IsTrue(TryBeginLoad(manager));
+
+        SaveDecision(false, false);
+
+        Assert.IsFalse((bool)consentHasAds.GetValue(null));
+        Assert.IsTrue(
+            YandexApplied,
+            "Флаг показывает, что SDK уже использовался в сессии.");
+        Assert.IsFalse(
+            TryBeginLoad(manager),
+            "После отзыва новые загрузки запрещены.");
 
         yield return null;
     }
@@ -615,6 +752,75 @@ public class AgeGateUiPlayModeTests
     // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
+
+    private bool YandexApplied =>
+        (bool)yandexPrivacyApplied.GetValue(null);
+
+    private void SetAgeValue(string category)
+    {
+        consentSetAge.Invoke(
+            null,
+            new object[] { Age(category) });
+    }
+
+    private void SaveDecision(bool analytics, bool ads)
+    {
+        consentSaveDecision.Invoke(
+            null,
+            new object[]
+            {
+                analytics,
+                ads,
+                Enum.Parse(sourceType, "Settings")
+            });
+    }
+
+    private void SeedDecision(bool analytics, bool ads)
+    {
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 2);
+        PlayerPrefs.SetInt("SafeZone_ConsentAgeCategory", 2);
+        PlayerPrefs.SetInt(
+            "SafeZone_AnalyticsConsent",
+            analytics ? 1 : 0);
+        PlayerPrefs.SetInt(
+            "SafeZone_AdsConsent",
+            ads ? 1 : 0);
+        PlayerPrefs.SetString(
+            "SafeZone_AnalyticsDecision",
+            analytics ? "granted" : "declined");
+        PlayerPrefs.SetString(
+            "SafeZone_AdsDecision",
+            ads ? "granted" : "declined");
+        PlayerPrefs.SetInt(
+            "SafeZone_PrivacyConsentVersion",
+            documentsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_AnalyticsConsentVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_AdsConsentVersion",
+            termsVersion);
+        PlayerPrefs.Save();
+
+        SyncConsent();
+    }
+
+    private Component CreateManager()
+    {
+        managerGo = new GameObject("RewardedAdsManager_AgeTest");
+
+        return managerGo.AddComponent(managerType);
+    }
+
+    private bool TryBeginLoad(Component manager)
+    {
+        object[] args = { null };
+
+        return (bool)mTryBeginLoad.Invoke(manager, args);
+    }
 
     private static void InvokeStatic(string methodName)
     {

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <application>
+    <application
+        android:fullBackupContent="@xml/safezone_backup_rules"
+        android:dataExtractionRules="@xml/safezone_data_extraction_rules">
         <!--Used when Application Entry is set to Activity, otherwise remove this activity block-->
         <activity android:name="com.unity3d.player.UnityPlayerActivity" android:theme="@style/UnityThemeSelector">
             <intent-filter>
@@ -20,6 +22,11 @@
         <!-- Yandex Mobile Ads: отключаем встроенный AppMetrica reporter/library adapter.
              Рекламные запросы и показ rewarded-рекламы при этом работают. -->
         <meta-data android:name="com.yandex.mobile.ads.APPMETRICA_ANALYTICS_ENABLED" android:value="false" />
+        <!-- Yandex Mobile Ads: отключаем автоматическую инициализацию SDK.
+             Privacy-настройки (SetUserConsent, setAppAdAnalyticsReporting)
+             выставляются из PrivacyConsent3D до первого рекламного запроса;
+             SDK инициализируется перед первым LoadAd, но не на старте приложения. -->
+        <meta-data android:name="com.yandex.mobile.ads.AUTOMATIC_SDK_INITIALIZATION" android:value="false" />
         <meta-data android:name="console_app_id_value" android:value="@string/rustore_PayClientSettings_consoleApplicationId" />
         <meta-data android:name="internal_config_key" android:value="@string/rustore_PayClientSettings_internalConfigKey" />
         <meta-data android:name="sdk_pay_scheme_value" android:value="@string/rustore_PayClientSettings_deeplinkScheme" />

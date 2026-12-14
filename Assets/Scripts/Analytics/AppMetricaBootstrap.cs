@@ -97,6 +97,11 @@ public static class AppMetricaBootstrap
     /// <summary>
     /// Применяет изменение согласия на аналитику.
     ///
+    /// Относится только к AppMetrica приложения. Встроенная
+    /// AppMetrica-отчётность рекламного SDK Yandex Mobile Ads управляется
+    /// отдельно (AndroidManifest + PrivacyConsent3D) и не включается
+    /// этим согласием.
+    ///
     /// ВАЖНО (AppMetrica Unity SDK 6.10.0):
     ///  * SetDataSendingEnabled(false) отключает только отправку на сервер;
     ///    активированный SDK продолжает локальный сбор/буферизацию данных;

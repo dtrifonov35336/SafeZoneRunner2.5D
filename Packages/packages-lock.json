@@ -516,7 +516,7 @@
       "url": "https://packages.unity.com"
     },
     "com.yandex.mobileads": {
-      "version": "8.5.0",
+      "version": "8.3.0",
       "depth": 0,
       "source": "registry",
       "dependencies": {
