@@ -27,8 +27,11 @@ public class AppMetricaConsentGateTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_ConsentTermsVersion",
         "SafeZone_AnalyticsConsentVersion",
         "SafeZone_AdsConsentVersion",
+        "SafeZone_AgeCategory",
+        "SafeZone_ConsentAgeCategory",
         "SafeZone_PrivacyConsent"
     };
 
@@ -67,6 +70,7 @@ public class AppMetricaConsentGateTests
     private PropertyInfo consentHasAds;
 
     private int documentsVersion;
+    private int termsVersion;
 
     private readonly Dictionary<string, int> savedInts =
         new Dictionary<string, int>();
@@ -98,6 +102,10 @@ public class AppMetricaConsentGateTests
 
         documentsVersion = (int)consentType
             .GetField("DocumentsVersion", Flags)
+            .GetValue(null);
+
+        termsVersion = (int)consentType
+            .GetField("ConsentTermsVersion", Flags)
             .GetValue(null);
 
         appResetStatics = appMetricaType.GetMethod(
@@ -208,6 +216,74 @@ public class AppMetricaConsentGateTests
         Track("game_test_event");
 
         Assert.AreEqual(0, TrackedCount);
+    }
+
+    [Test]
+    public void MinorWithStoredConsent_DoesNotActivateOrSend()
+    {
+        SeedDecision(analytics: true, ads: true);
+
+        /*
+         * Имитируем некорректное/устаревшее состояние: значения
+         * согласий сохранены, но категория — Minor. Валидация должна
+         * отключить необязательную обработку.
+         */
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 1);
+        PlayerPrefs.Save();
+
+        ResetAll();
+        appActivate.Invoke(null, null);
+
+        Assert.AreEqual(0, ActivationCount);
+        Assert.IsFalse(IsActivated);
+        Assert.IsFalse(
+            (bool)consentHasAnalytics.GetValue(null));
+        Assert.IsFalse((bool)consentHasAds.GetValue(null));
+
+        Track("game_test_event");
+
+        Assert.AreEqual(0, TrackedCount);
+    }
+
+    [Test]
+    public void UnknownAgeWithStoredConsent_DoesNotActivateOrSend()
+    {
+        SeedDecision(analytics: true, ads: false);
+
+        PlayerPrefs.DeleteKey("SafeZone_AgeCategory");
+        PlayerPrefs.Save();
+
+        ResetAll();
+        appActivate.Invoke(null, null);
+
+        Assert.AreEqual(0, ActivationCount);
+        Assert.IsFalse(IsActivated);
+
+        Track("game_test_event");
+
+        Assert.AreEqual(0, TrackedCount);
+    }
+
+    [Test]
+    public void MinorSettingsCannotGrantAnalytics()
+    {
+        SeedDecision(analytics: false, ads: false);
+
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 1);
+        PlayerPrefs.Save();
+
+        ResetAll();
+
+        consentSetAnalytics.Invoke(null, new object[] { true });
+
+        Assert.AreEqual(
+            0,
+            PlayerPrefs.GetInt(
+                "SafeZone_AnalyticsConsent", -1),
+            "Категория Minor не позволяет включить аналитику.");
+        Assert.IsFalse(
+            (bool)consentHasAnalytics.GetValue(null));
+        Assert.AreEqual(0, ActivationCount);
     }
 
     // =========================================================
@@ -402,11 +478,18 @@ public class AppMetricaConsentGateTests
             "SafeZone_PrivacyConsentVersion",
             documentsVersion);
         PlayerPrefs.SetInt(
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
+        PlayerPrefs.SetInt(
+            "SafeZone_AgeCategory", 2);
+        PlayerPrefs.SetInt(
             "SafeZone_AnalyticsConsentVersion",
-            documentsVersion);
+            termsVersion);
         PlayerPrefs.SetInt(
             "SafeZone_AdsConsentVersion",
-            documentsVersion);
+            termsVersion);
         PlayerPrefs.SetString(
             "SafeZone_AnalyticsDecision",
             analytics ? "granted" : "declined");

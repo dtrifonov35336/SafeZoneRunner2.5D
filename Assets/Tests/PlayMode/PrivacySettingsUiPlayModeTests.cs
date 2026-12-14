@@ -31,8 +31,11 @@ public class PrivacySettingsUiPlayModeTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_ConsentTermsVersion",
         "SafeZone_AnalyticsConsentVersion",
         "SafeZone_AdsConsentVersion",
+        "SafeZone_AgeCategory",
+        "SafeZone_ConsentAgeCategory",
         "SafeZone_PrivacyConsent"
     };
 
@@ -55,6 +58,7 @@ public class PrivacySettingsUiPlayModeTests
     private Type toggleType;
 
     private int documentsVersion;
+    private int termsVersion;
 
     private MethodInfo consentReset;
     private MethodInfo consentInitialize;
@@ -92,6 +96,10 @@ public class PrivacySettingsUiPlayModeTests
 
         documentsVersion = (int)consentType
             .GetField("DocumentsVersion", StaticFlags)
+            .GetValue(null);
+
+        termsVersion = (int)consentType
+            .GetField("ConsentTermsVersion", StaticFlags)
             .GetValue(null);
 
         consentReset = consentType.GetMethod(
@@ -600,6 +608,7 @@ public class PrivacySettingsUiPlayModeTests
     {
         foreach (string name in new[]
         {
+            "PrivacyAge",
             "PrivacyConsent",
             "PrivacySettings",
             "PrivacyDocument"
@@ -629,6 +638,15 @@ public class PrivacySettingsUiPlayModeTests
         PlayerPrefs.SetInt(
             "SafeZone_PrivacyConsentVersion",
             documentsVersion);
+
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
+
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 2);
 
         PlayerPrefs.Save();
 

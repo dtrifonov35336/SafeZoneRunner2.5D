@@ -33,8 +33,11 @@ public class RewardedAdsConsentPlayModeTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_ConsentTermsVersion",
         "SafeZone_AnalyticsConsentVersion",
         "SafeZone_AdsConsentVersion",
+        "SafeZone_AgeCategory",
+        "SafeZone_ConsentAgeCategory",
         "SafeZone_PrivacyConsent"
     };
 
@@ -56,6 +59,7 @@ public class RewardedAdsConsentPlayModeTests
     private Type consentType;
 
     private int documentsVersion;
+    private int termsVersion;
 
     private Component manager;
     private GameObject managerGo;
@@ -129,6 +133,10 @@ public class RewardedAdsConsentPlayModeTests
 
         documentsVersion = (int)consentType
             .GetField("DocumentsVersion", StaticFlags)
+            .GetValue(null);
+
+        termsVersion = (int)consentType
+            .GetField("ConsentTermsVersion", StaticFlags)
             .GetValue(null);
 
         consentReset = consentType.GetMethod(
@@ -268,6 +276,12 @@ public class RewardedAdsConsentPlayModeTests
         PlayerPrefs.SetInt(
             "SafeZone_PrivacyConsentVersion",
             documentsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 2);
         PlayerPrefs.Save();
 
         ReloadConsent();
@@ -1043,10 +1057,9 @@ public class RewardedAdsConsentPlayModeTests
     private void SetConsentPrefs(bool analytics, bool ads)
     {
         /*
-         * Сырые значения без расширенных метаданных: так выглядит
-         * решение, записанное без новых полей. Метаданные удаляем,
-         * чтобы тест не смешивал их с прошлым тестом (противоречивые
-         * метаданные по правилам PrivacyConsent3D обнуляют решение).
+         * Действующее решение в категории Adult. Расширенные поля
+         * очищаем, чтобы тест не смешивал их с прошлым тестом
+         * (противоречивые метаданные обнуляют решение).
          */
         ClearConsentMetadata();
 
@@ -1061,6 +1074,15 @@ public class RewardedAdsConsentPlayModeTests
         PlayerPrefs.SetInt(
             "SafeZone_PrivacyConsentVersion",
             documentsVersion);
+
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
+
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 2);
 
         PlayerPrefs.Save();
 

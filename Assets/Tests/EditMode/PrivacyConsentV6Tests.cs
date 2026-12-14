@@ -25,8 +25,11 @@ public class PrivacyConsentV6Tests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_ConsentTermsVersion",
         "SafeZone_AnalyticsConsentVersion",
         "SafeZone_AdsConsentVersion",
+        "SafeZone_AgeCategory",
+        "SafeZone_ConsentAgeCategory",
         "SafeZone_PrivacyConsent"
     };
 
@@ -69,6 +72,7 @@ public class PrivacyConsentV6Tests
     private PropertyInfo journalCount;
 
     private int documentsVersion;
+    private int termsVersion;
 
     private readonly Dictionary<string, int> savedInts =
         new Dictionary<string, int>();
@@ -97,6 +101,11 @@ public class PrivacyConsentV6Tests
 
         Assert.IsNotNull(versionField);
         documentsVersion = (int)versionField.GetValue(null);
+
+        FieldInfo termsField = consentType.GetField(
+            "ConsentTermsVersion", Flags);
+        Assert.IsNotNull(termsField);
+        termsVersion = (int)termsField.GetValue(null);
 
         sourceType = consentType.GetNestedType("ConsentSource");
         Assert.IsNotNull(sourceType);
@@ -129,6 +138,14 @@ public class PrivacyConsentV6Tests
 
         SavePrefs();
         ClearPrefs();
+
+        /*
+         * Согласия принимаются только в категории Adult.
+         * Тесты, проверяющие иные категории, задают их явно.
+         */
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 2);
+        PlayerPrefs.Save();
+
         Reload();
     }
 
@@ -150,6 +167,11 @@ public class PrivacyConsentV6Tests
             6,
             documentsVersion,
             "Документы имеют версию 6, код должен использовать ту же версию.");
+
+        Assert.AreEqual(
+            6,
+            termsVersion,
+            "Версия существенных условий также должна быть 6.");
     }
 
     [Test]
@@ -573,8 +595,10 @@ public class PrivacyConsentV6Tests
         PlayerPrefs.SetInt("SafeZone_AnalyticsConsent", 1);
         PlayerPrefs.SetInt("SafeZone_AdsConsent", 1);
         PlayerPrefs.SetInt(
-            "SafeZone_PrivacyConsentVersion",
-            documentsVersion);
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
         PlayerPrefs.SetString(
             "SafeZone_AnalyticsDecision", "granted");
         PlayerPrefs.SetString(
@@ -596,14 +620,16 @@ public class PrivacyConsentV6Tests
         PlayerPrefs.SetInt("SafeZone_AnalyticsConsent", 1);
         PlayerPrefs.SetInt("SafeZone_AdsConsent", 1);
         PlayerPrefs.SetInt(
-            "SafeZone_PrivacyConsentVersion",
-            documentsVersion);
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
         PlayerPrefs.SetInt(
             "SafeZone_AnalyticsConsentVersion",
-            documentsVersion - 1);
+            termsVersion - 1);
         PlayerPrefs.SetInt(
             "SafeZone_AdsConsentVersion",
-            documentsVersion);
+            termsVersion);
         PlayerPrefs.Save();
 
         Reload();

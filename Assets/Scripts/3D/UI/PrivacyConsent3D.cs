@@ -28,6 +28,16 @@ using UnityEngine;
 /// на устройстве, поэтому журнал НЕ является независимым серверным
 /// доказательством согласия. Он нужен для локальной диагностики и
 /// восстановления истории в пределах одного устройства.
+///
+/// Возрастная модель (консервативная):
+///  * пользователь указывает только категорию «18 лет исполнилось/нет»
+///    (дата рождения, документы и данные представителей не собираются);
+///  * для категории Minor и пока категория Unknown необязательные
+///    аналитика и реклама не активируются;
+///  * для Adult два согласия принимаются отдельно и независимо;
+///  * возрастная категория хранится только локально и не передаётся
+///    в аналитические или рекламные SDK;
+///  * изменение категории делает прежние решения недействительными.
 /// </summary>
 public static class PrivacyConsent3D
 {
@@ -95,13 +105,44 @@ public static class PrivacyConsent3D
         "SafeZone_ConsentJournal";
 
     /*
-     * Версия документов. Увеличивается при существенном изменении
-     * политики или текстов согласий. Согласия предыдущих версий
-     * не считаются действующими.
+     * Локальный признак возрастной категории. Не является проверкой
+     * личности и не передаётся в аналитические или рекламные сервисы.
+     */
+    public const string AgeCategoryKey =
+        "SafeZone_AgeCategory";
+
+    /*
+     * Возрастная категория, при которой записано действующее решение.
+     * Не позволяет переносить решения между изменениями возраста.
+     */
+    public const string ConsentAgeCategoryKey =
+        "SafeZone_ConsentAgeCategory";
+
+    /*
+     * Версия существенных условий обработки. В отличие от технической
+     * версии документов меняется только при изменениях, требующих
+     * нового согласия. Именно она определяет действительность решения.
+     */
+    public const string ConsentTermsVersionKey =
+        "SafeZone_ConsentTermsVersion";
+
+    /*
+     * Техническая версия документов. Меняется при любой правке текстов
+     * и фиксируется в документах и локальном журнале согласий.
      *
      * Версия 6 — редакция документов от 14.12.2026.
      */
     public const int DocumentsVersion = 6;
+
+    /*
+     * Версия существенных условий обработки. Меняется только при
+     * изменении целей, категорий данных, получателей или способов
+     * обработки, требующем нового согласия. Согласия предыдущих версий
+     * условий не считаются действующими. Редакционные изменения,
+     * не затрагивающие существенные условия, повышают только
+     * техническую версию документов.
+     */
+    public const int ConsentTermsVersion = 6;
 
     /*
      * Журнал ограничен, чтобы PlayerPrefs не рос бесконечно.
@@ -114,6 +155,7 @@ public static class PrivacyConsent3D
 
     public const string SourceFirstRun = "first_run";
     public const string SourceSettings = "settings";
+    public const string SourceAgeChange = "age_change";
 
     // Старые ключи — только для миграции и диагностики.
     private const string LegacyConsentKey =
@@ -129,7 +171,19 @@ public static class PrivacyConsent3D
     {
         Unspecified = 0,
         FirstRun = 1,
-        Settings = 2
+        Settings = 2,
+        AgeChange = 3
+    }
+
+    /// <summary>
+    /// Локальная возрастная категория. Хранится только на устройстве.
+    /// Unknown означает, что пользователь ещё не дал ответа.
+    /// </summary>
+    public enum AgeCategory
+    {
+        Unknown = 0,
+        Minor = 1,
+        Adult = 2
     }
 
     // =========================================================
@@ -176,6 +230,67 @@ public static class PrivacyConsent3D
     /// <summary>Версия документов, под которой сохранено решение.</summary>
     public static int StoredDocumentsVersion =>
         PlayerPrefs.GetInt(ConsentVersionKey, 0);
+
+    /// <summary>Возрастная категория, выбранная пользователем.</summary>
+    public static AgeCategory CurrentAgeCategory
+    {
+        get
+        {
+            int raw = PlayerPrefs.GetInt(AgeCategoryKey, 0);
+
+            if (raw == (int)AgeCategory.Minor)
+                return AgeCategory.Minor;
+
+            if (raw == (int)AgeCategory.Adult)
+                return AgeCategory.Adult;
+
+            return AgeCategory.Unknown;
+        }
+    }
+
+    /// <summary>
+    /// true, если пользователь уже указал возрастную категорию.
+    /// </summary>
+    public static bool HasAgeDecision =>
+        CurrentAgeCategory != AgeCategory.Unknown;
+
+    /// <summary>
+    /// Версия существенных условий, под которой сохранено решение.
+    /// Для записей до разделения версий используется версия документов.
+    /// </summary>
+    public static int StoredConsentTermsVersion
+    {
+        get
+        {
+            if (PlayerPrefs.HasKey(ConsentTermsVersionKey))
+            {
+                return PlayerPrefs.GetInt(
+                    ConsentTermsVersionKey, 0);
+            }
+
+            return PlayerPrefs.GetInt(ConsentVersionKey, 0);
+        }
+    }
+
+    /// <summary>
+    /// Возрастная категория на момент записи решения.
+    /// </summary>
+    public static AgeCategory StoredConsentAgeCategory
+    {
+        get
+        {
+            int raw = PlayerPrefs.GetInt(
+                ConsentAgeCategoryKey, 0);
+
+            if (raw == (int)AgeCategory.Minor)
+                return AgeCategory.Minor;
+
+            if (raw == (int)AgeCategory.Adult)
+                return AgeCategory.Adult;
+
+            return AgeCategory.Unknown;
+        }
+    }
 
     public static int AnalyticsConsentVersion =>
         PlayerPrefs.GetInt(AnalyticsConsentVersionKey, 0);
@@ -294,8 +409,10 @@ public static class PrivacyConsent3D
 
     private static void LoadState()
     {
-        int storedVersion =
-            PlayerPrefs.GetInt(ConsentVersionKey, 0);
+        int storedTermsVersion =
+            StoredConsentTermsVersion;
+
+        AgeCategory age = CurrentAgeCategory;
 
         bool analyticsKeyExists =
             PlayerPrefs.HasKey(AnalyticsConsentKey);
@@ -304,11 +421,14 @@ public static class PrivacyConsent3D
             PlayerPrefs.HasKey(AdsConsentKey);
 
         /*
-         * Решение действительно только при совпадении версии документов,
-         * наличии обоих значений и отсутствии противоречий в метаданных
-         * согласий. Любые повреждённые/отсутствующие данные трактуются
-         * как отсутствие решения — согласие никогда не включается
-         * по умолчанию.
+         * Решение действительно только при совпадении версии
+         * существенных условий, наличии обоих значений, отсутствии
+         * противоречий в метаданных согласий и действующей возрастной
+         * категории. Для категорий Minor и Unknown необязательная
+         * обработка запрещена, поэтому согласие не может быть
+         * действующим. Любые повреждённые/отсутствующие данные
+         * трактуются как отсутствие решения — согласие никогда
+         * не включается по умолчанию.
          */
         bool metadataConsistent =
             IsConsentMetadataConsistent(
@@ -320,8 +440,13 @@ public static class PrivacyConsent3D
                 AdsConsentVersionKey,
                 AdsDecisionKey);
 
+        bool ageAllowsOptionalProcessing =
+            age == AgeCategory.Adult &&
+            StoredConsentAgeCategory == AgeCategory.Adult;
+
         hasDecision =
-            storedVersion == DocumentsVersion &&
+            storedTermsVersion == ConsentTermsVersion &&
+            ageAllowsOptionalProcessing &&
             analyticsKeyExists &&
             adsKeyExists &&
             metadataConsistent;
@@ -336,11 +461,22 @@ public static class PrivacyConsent3D
 
         Debug.Log("[Privacy] Consent state loaded");
         Debug.Log(
+            "[Privacy] Age category: " + age);
+        Debug.Log(
             "[Privacy] Documents version: " + DocumentsVersion +
-            (storedVersion > 0 && storedVersion != DocumentsVersion
-                ? " (stored: " + storedVersion +
+            " (terms: " + ConsentTermsVersion + ")" +
+            (storedTermsVersion > 0 &&
+             storedTermsVersion != ConsentTermsVersion
+                ? " (stored: " + storedTermsVersion +
                   ", decision outdated — new decision required)"
                 : string.Empty));
+
+        if (age != AgeCategory.Adult)
+        {
+            Debug.Log(
+                "[Privacy] Optional SDKs disabled: age category is " +
+                age);
+        }
 
         if (!metadataConsistent)
         {
@@ -394,7 +530,7 @@ public static class PrivacyConsent3D
         string decisionKey)
     {
         if (PlayerPrefs.HasKey(versionKey) &&
-            PlayerPrefs.GetInt(versionKey, 0) != DocumentsVersion)
+            PlayerPrefs.GetInt(versionKey, 0) != ConsentTermsVersion)
         {
             return false;
         }
@@ -451,6 +587,19 @@ public static class PrivacyConsent3D
     {
         InitializeConsentState();
 
+        if (CurrentAgeCategory != AgeCategory.Adult)
+        {
+            /*
+             * Для категорий Minor и Unknown решения по необязательным
+             * согласиям не принимаются и не записываются.
+             */
+            Debug.LogWarning(
+                "[Privacy] Consent decision ignored: age category is " +
+                CurrentAgeCategory);
+
+            return;
+        }
+
         bool previousDecisionValid = hasDecision;
         bool previousAnalytics =
             previousDecisionValid && analyticsConsent;
@@ -489,13 +638,20 @@ public static class PrivacyConsent3D
             sourceText);
 
         /*
-         * Версия политики записывается только вместе с действующим
-         * решением текущей версии. Иначе PlayerPrefs содержал бы
-         * версию документов без самого решения.
+         * Версии записываются только вместе с действующим решением.
+         * Иначе PlayerPrefs содержал бы версию документов без решения.
          */
         PlayerPrefs.SetInt(
             ConsentVersionKey,
             DocumentsVersion);
+
+        PlayerPrefs.SetInt(
+            ConsentTermsVersionKey,
+            ConsentTermsVersion);
+
+        PlayerPrefs.SetInt(
+            ConsentAgeCategoryKey,
+            (int)AgeCategory.Adult);
 
         PlayerPrefs.Save();
 
@@ -558,6 +714,128 @@ public static class PrivacyConsent3D
         SaveDecision(false, false, ConsentSource.Settings);
     }
 
+    /// <summary>
+    /// Сохраняет локальную возрастную категорию.
+    /// Любое изменение категории делает прежние решения по согласиям
+    /// недействительными. При переходе в Minor действующие согласия
+    /// принудительно отзываются; при переходе в Adult согласия
+    /// не восстанавливаются и требуют нового решения пользователя.
+    /// </summary>
+    public static void SetAgeCategory(AgeCategory category)
+    {
+        InitializeConsentState();
+
+        AgeCategory previous = CurrentAgeCategory;
+
+        if (previous == category)
+            return;
+
+        bool previousDecisionValid = hasDecision;
+        bool previousAnalytics =
+            previousDecisionValid && analyticsConsent;
+        bool previousAds =
+            previousDecisionValid && adsConsent;
+
+        PlayerPrefs.SetInt(AgeCategoryKey, (int)category);
+
+        /*
+         * Решение больше не действует ни при каком изменении категории:
+         * после возврата в Adult согласия не должны «включаться» сами.
+         */
+        PlayerPrefs.DeleteKey(ConsentAgeCategoryKey);
+
+        if (category == AgeCategory.Minor)
+        {
+            if (previousAnalytics || previousAds)
+            {
+                ForceRevokeActiveConsents(
+                    previousAnalytics,
+                    previousAds);
+            }
+            else
+            {
+                /*
+                 * Даже без действующего решения в хранилище не должно
+                 * оставаться разрешающих значений.
+                 */
+                PlayerPrefs.SetInt(AnalyticsConsentKey, 0);
+                PlayerPrefs.SetInt(AdsConsentKey, 0);
+            }
+        }
+
+        PlayerPrefs.Save();
+
+        /*
+         * Перечитываем состояние и применяем к SDK без повторной
+         * активации: для категории Minor оба направления запрещены.
+         */
+        initialized = false;
+        sdksApplied = false;
+        hasDecision = false;
+        analyticsConsent = false;
+        adsConsent = false;
+
+        InitializeConsentState();
+
+        if (RewardedAdsManager3D.Instance != null)
+        {
+            RewardedAdsManager3D.Instance
+                .OnAdsConsentChanged(false);
+        }
+
+        Debug.Log(
+            "[Privacy] Age category changed: " +
+            previous + " -> " + category);
+    }
+
+    /*
+     * Принудительный отзыв действующих согласий при изменении
+     * возрастной категории. Записи фиксируются в локальном журнале
+     * с источником age_change.
+     */
+    private static void ForceRevokeActiveConsents(
+        bool previousAnalytics,
+        bool previousAds)
+    {
+        string timestamp = DateTime.UtcNow.ToString("o");
+
+        WriteConsent(
+            AnalyticsConsentKey,
+            AnalyticsConsentDateKey,
+            AnalyticsConsentVersionKey,
+            AnalyticsDecisionKey,
+            AnalyticsConsentSourceKey,
+            AnalyticsConsentChangedDateKey,
+            "analytics",
+            false,
+            previousAnalytics,
+            true,
+            timestamp,
+            SourceAgeChange);
+
+        WriteConsent(
+            AdsConsentKey,
+            AdsConsentDateKey,
+            AdsConsentVersionKey,
+            AdsDecisionKey,
+            AdsConsentSourceKey,
+            AdsConsentChangedDateKey,
+            "ads",
+            false,
+            previousAds,
+            true,
+            timestamp,
+            SourceAgeChange);
+
+        PlayerPrefs.SetInt(
+            ConsentVersionKey,
+            DocumentsVersion);
+
+        PlayerPrefs.SetInt(
+            ConsentTermsVersionKey,
+            ConsentTermsVersion);
+    }
+
     // =========================================================
     // ВНУТРЕННЕЕ
     // =========================================================
@@ -595,7 +873,7 @@ public static class PrivacyConsent3D
          * Версия согласия и явное значение решения обновляются при каждой
          * записи решения: они описывают действующее решение, а не историю.
          */
-        PlayerPrefs.SetInt(versionKey, DocumentsVersion);
+        PlayerPrefs.SetInt(versionKey, ConsentTermsVersion);
         PlayerPrefs.SetString(
             decisionKey,
             value ? DecisionGranted : DecisionDeclined);
@@ -801,6 +1079,9 @@ public static class PrivacyConsent3D
             case ConsentSource.Settings:
                 return SourceSettings;
 
+            case ConsentSource.AgeChange:
+                return SourceAgeChange;
+
             default:
                 return SourceSettings;
         }
@@ -813,6 +1094,9 @@ public static class PrivacyConsent3D
 
         if (value == SourceSettings)
             return ConsentSource.Settings;
+
+        if (value == SourceAgeChange)
+            return ConsentSource.AgeChange;
 
         return ConsentSource.Unspecified;
     }

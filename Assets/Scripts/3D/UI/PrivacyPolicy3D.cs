@@ -9,10 +9,14 @@ using UnityEngine.UI;
 /// <summary>
 /// Экраны конфиденциальности Safe Zone Runner.
 ///
+///  * первый запуск — возрастной экран «18 лет исполнилось/нет»;
+///    до ответа необязательные аналитика и реклама не активируются;
 ///  * первый запуск — «НАСТРОЙКИ КОНФИДЕНЦИАЛЬНОСТИ» с двумя
-///    независимыми переключателями (аналитика и реклама), без крестика;
+///    независимыми переключателями (аналитика и реклама), без крестика
+///    (показывается только пользователю 18+);
 ///  * настройки — «КОНФИДЕНЦИАЛЬНОСТЬ» с редактированием сохранённого
-///    выбора; закрытие без сохранения отменяет изменения;
+///    выбора и изменением возрастной категории; закрытие без
+///    сохранения отменяет изменения;
 ///  * просмотр политики и отдельных текстов согласий.
 ///
 /// Состояние хранится в PrivacyConsent3D. UI ничего не применяет к SDK
@@ -41,9 +45,11 @@ public class PrivacyPolicy3D : MonoBehaviour
     private GameObject consentOverlay;
     private GameObject settingsOverlay;
     private GameObject documentOverlay;
+    private GameObject ageOverlay;
 
     private bool draftAnalytics;
     private bool draftAds;
+    private bool ageGateFromSettings;
 
     // =========================================================
     // ЗАПУСК
@@ -86,8 +92,7 @@ public class PrivacyPolicy3D : MonoBehaviour
 
         yield return new WaitForSecondsRealtime(0.35f);
 
-        if (!PrivacyConsent3D.HasDecision)
-            ShowFirstRunInternal();
+        EvaluateStartupPrivacyFlowInternal();
     }
 
     // =========================================================
@@ -133,12 +138,231 @@ public class PrivacyPolicy3D : MonoBehaviour
         instance.ShowSettingsInternal();
     }
 
+    /// <summary>
+    /// Возрастной экран. Показывается до экрана согласий при первом
+    /// запуске и по запросу из настроек.
+    /// </summary>
+    public static void ShowAgeQuestion()
+    {
+        EnsureInstance();
+        instance.ShowAgeGateInternal(false, false);
+    }
+
+    /// <summary>
+    /// Стартовая логика приватности: сначала возрастная категория,
+    /// затем (только для Adult) экран согласий. Вызывается из Start;
+    /// отдельный метод нужен для проверки в Play Mode.
+    /// </summary>
+    public static void EvaluateStartupPrivacyFlow()
+    {
+        EnsureInstance();
+        instance.EvaluateStartupPrivacyFlowInternal();
+    }
+
+    private void EvaluateStartupPrivacyFlowInternal()
+    {
+        PrivacyConsent3D.InitializeConsentState();
+
+        if (!PrivacyConsent3D.HasAgeDecision)
+        {
+            ShowAgeGateInternal(false, false);
+            return;
+        }
+
+        if (PrivacyConsent3D.CurrentAgeCategory ==
+                PrivacyConsent3D.AgeCategory.Adult &&
+            !PrivacyConsent3D.HasDecision)
+        {
+            ShowFirstRunInternal();
+        }
+    }
+
+    // =========================================================
+    // ВОЗРАСТНОЙ ЭКРАН
+    // =========================================================
+
+    private void ShowAgeGateInternal(
+        bool allowCancel,
+        bool fromSettings)
+    {
+        if (ageOverlay != null)
+            return;
+
+        ageGateFromSettings = fromSettings;
+
+        Canvas canvas = CreateCanvas("PrivacyAge", 30002);
+
+        ageOverlay = canvas.gameObject;
+
+        RectTransform card = CreateCard(
+            canvas.transform,
+            new Vector2(0.06f, 0.12f),
+            new Vector2(0.94f, 0.88f));
+
+        TextMeshProUGUI title = CreateText(
+            card,
+            "Перед продолжением",
+            32f,
+            FontStyles.Bold);
+
+        title.alignment = TextAlignmentOptions.Center;
+
+        SetRect(
+            title.rectTransform,
+            new Vector2(0.05f, 0.86f),
+            new Vector2(0.95f, 0.97f));
+
+        EnableAutoSize(title, 18f, 32f);
+
+        TextMeshProUGUI body = CreateText(
+            card,
+            "Пожалуйста, укажите, исполнилось ли вам 18 лет.\n\n" +
+            "Это нужно для настройки необязательных функций " +
+            "аналитики и рекламы. Возраст не проверяется по " +
+            "документам и не передаётся рекламным или " +
+            "аналитическим сервисам.\n\n" +
+            "Игра доступна независимо от вашего ответа.",
+            20f,
+            FontStyles.Normal);
+
+        body.alignment = TextAlignmentOptions.TopLeft;
+
+        SetRect(
+            body.rectTransform,
+            new Vector2(0.07f, 0.32f),
+            new Vector2(0.93f, 0.84f));
+
+        EnableAutoSize(body, 13f, 22f);
+
+        float adultBottom = allowCancel ? 0.22f : 0.13f;
+
+        CreateButton(
+            card,
+            "Мне уже исполнилось 18 лет",
+            new Vector2(0.06f, adultBottom),
+            new Vector2(0.94f, adultBottom + 0.09f),
+            new Color32(56, 117, 76, 255),
+            ChooseAdultAge);
+
+        CreateButton(
+            card,
+            "Мне нет 18 лет",
+            new Vector2(0.06f, adultBottom - 0.10f),
+            new Vector2(0.94f, adultBottom - 0.01f),
+            new Color32(62, 72, 78, 255),
+            ChooseMinorAge);
+
+        if (allowCancel)
+        {
+            CreateButton(
+                card,
+                "ОТМЕНА",
+                new Vector2(0.06f, 0.02f),
+                new Vector2(0.94f, 0.10f),
+                new Color32(40, 45, 50, 255),
+                CloseAgeGate);
+        }
+    }
+
+    private void ChooseAdultAge()
+    {
+        bool fromSettings = ageGateFromSettings;
+
+        PrivacyConsent3D.AgeCategory previous =
+            PrivacyConsent3D.CurrentAgeCategory;
+
+        PrivacyConsent3D.SetAgeCategory(
+            PrivacyConsent3D.AgeCategory.Adult);
+
+        CloseAgeGate();
+
+        if (previous != PrivacyConsent3D.AgeCategory.Adult)
+        {
+            /*
+             * Смена категории не включает согласия автоматически:
+             * показываем экран с двумя выключенными переключателями.
+             */
+            if (fromSettings)
+                CloseSettings();
+
+            ShowFirstRunInternal();
+            return;
+        }
+
+        if (!fromSettings)
+        {
+            ShowFirstRunInternal();
+            return;
+        }
+
+        ShowToast("Возрастная категория не изменена.");
+    }
+
+    private void ChooseMinorAge()
+    {
+        bool fromSettings = ageGateFromSettings;
+
+        PrivacyConsent3D.AgeCategory previous =
+            PrivacyConsent3D.CurrentAgeCategory;
+
+        PrivacyConsent3D.SetAgeCategory(
+            PrivacyConsent3D.AgeCategory.Minor);
+
+        CloseAgeGate();
+
+        if (previous == PrivacyConsent3D.AgeCategory.Minor)
+        {
+            if (fromSettings)
+            {
+                ShowToast(
+                    "Возрастная категория не изменена.");
+            }
+
+            return;
+        }
+
+        if (fromSettings)
+        {
+            CloseSettings();
+            ShowSettingsInternal();
+
+            ShowToast(
+                "Необязательные аналитика и реклама отключены " +
+                "для выбранной возрастной категории.");
+        }
+    }
+
+    private void CloseAgeGate()
+    {
+        if (ageOverlay != null)
+            Destroy(ageOverlay);
+
+        ageOverlay = null;
+        ageGateFromSettings = false;
+    }
+
     // =========================================================
     // ПЕРВЫЙ ЗАПУСК
     // =========================================================
 
     private void ShowFirstRunInternal()
     {
+        if (PrivacyConsent3D.CurrentAgeCategory ==
+            PrivacyConsent3D.AgeCategory.Minor)
+        {
+            Debug.Log(
+                "[Privacy] Consent screen is not shown for Minor");
+
+            return;
+        }
+
+        if (PrivacyConsent3D.CurrentAgeCategory !=
+            PrivacyConsent3D.AgeCategory.Adult)
+        {
+            ShowAgeGateInternal(false, false);
+            return;
+        }
+
         if (consentOverlay != null)
             return;
 
@@ -314,8 +538,16 @@ public class PrivacyPolicy3D : MonoBehaviour
         if (settingsOverlay != null)
             return;
 
-        draftAnalytics = PrivacyConsent3D.HasAnalyticsConsent;
-        draftAds = PrivacyConsent3D.HasAdsConsent;
+        PrivacyConsent3D.AgeCategory ageCategory =
+            PrivacyConsent3D.CurrentAgeCategory;
+
+        bool isAdult =
+            ageCategory == PrivacyConsent3D.AgeCategory.Adult;
+
+        draftAnalytics =
+            isAdult && PrivacyConsent3D.HasAnalyticsConsent;
+        draftAds =
+            isAdult && PrivacyConsent3D.HasAdsConsent;
 
         Canvas canvas = CreateCanvas("PrivacySettings", 30000);
 
@@ -343,9 +575,13 @@ public class PrivacyPolicy3D : MonoBehaviour
 
         TextMeshProUGUI intro = CreateText(
             card,
-            "Здесь можно изменить ранее выданные согласия. " +
-            "Изменения применяются только после нажатия " +
-            "«СОХРАНИТЬ ИЗМЕНЕНИЯ».",
+            isAdult
+                ? "Здесь можно изменить ранее выданные согласия. " +
+                  "Изменения применяются только после нажатия " +
+                  "«СОХРАНИТЬ ИЗМЕНЕНИЯ»."
+                : "Необязательные аналитика и реклама недоступны " +
+                  "для выбранной возрастной категории. Основной " +
+                  "игровой процесс доступен без ограничений.",
             17f,
             FontStyles.Normal);
 
@@ -370,6 +606,17 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.06f, 0.803f),
             new Vector2(0.94f, 0.842f));
 
+        if (!isAdult)
+        {
+            pendingStatus.text =
+                "Изменения согласий недоступны";
+
+            Color inactive = new Color32(150, 165, 175, 255);
+
+            pendingStatus.color = inactive;
+            pendingStatus.faceColor = inactive;
+        }
+
         RectTransform content;
 
         ScrollRect scroll = CreateVerticalScroll(
@@ -383,6 +630,9 @@ public class PrivacyPolicy3D : MonoBehaviour
 
         System.Action refresh = () =>
         {
+            if (!isAdult)
+                return;
+
             UpdateConsentStatus(analyticsStatus, draftAnalytics);
             UpdateConsentStatus(adsStatus, draftAds);
 
@@ -401,39 +651,82 @@ public class PrivacyPolicy3D : MonoBehaviour
             pendingStatus.faceColor = pendingStatus.color;
         };
 
-        AddSection(
-            content,
-            "АНАЛИТИКА — APPMETRICA",
-            "Сведения об устройстве, технические идентификаторы, " +
-            "события использования игры и технические ошибки. " +
-            "Используются для анализа и улучшения игры.",
-            "Разрешить аналитику",
-            draftAnalytics,
-            value =>
-            {
-                draftAnalytics = value;
-                refresh();
-            },
-            out analyticsStatus);
+        AddAgeInfo(content, ageCategory);
 
         AddSpacer(content, 18f);
 
-        AddSection(
-            content,
-            "РЕКЛАМА — ЯНДЕКС РЕКЛАМА",
-            "Технические идентификаторы и сведения, необходимые " +
-            "для загрузки, показа и учёта рекламы, включая " +
-            "вознаграждаемую рекламу.",
-            "Разрешить рекламу",
-            draftAds,
-            value =>
-            {
-                draftAds = value;
-                refresh();
-            },
-            out adsStatus);
+        if (isAdult)
+        {
+            AddSection(
+                content,
+                "АНАЛИТИКА — APPMETRICA",
+                "Сведения об устройстве, технические идентификаторы, " +
+                "события использования игры и технические ошибки. " +
+                "Используются для анализа и улучшения игры.",
+                "Разрешить аналитику",
+                draftAnalytics,
+                value =>
+                {
+                    draftAnalytics = value;
+                    refresh();
+                },
+                out analyticsStatus);
+
+            AddSpacer(content, 18f);
+
+            AddSection(
+                content,
+                "РЕКЛАМА — ЯНДЕКС РЕКЛАМА",
+                "Технические идентификаторы и сведения, необходимые " +
+                "для загрузки, показа и учёта рекламы, включая " +
+                "вознаграждаемую рекламу.",
+                "Разрешить рекламу",
+                draftAds,
+                value =>
+                {
+                    draftAds = value;
+                    refresh();
+                },
+                out adsStatus);
+        }
+        else
+        {
+            AddDisabledSection(
+                content,
+                "АНАЛИТИКА — APPMETRICA",
+                "Сведения об устройстве, технические идентификаторы, " +
+                "события использования игры и технические ошибки.",
+                "Разрешить аналитику");
+
+            AddSpacer(content, 18f);
+
+            AddDisabledSection(
+                content,
+                "РЕКЛАМА — ЯНДЕКС РЕКЛАМА",
+                "Технические идентификаторы и сведения, необходимые " +
+                "для загрузки, показа и учёта рекламы, включая " +
+                "вознаграждаемую рекламу.",
+                "Разрешить рекламу");
+
+            AddSpacer(content, 12f);
+
+            AddParagraph(
+                content,
+                "Для выбранной возрастной категории необязательные " +
+                "аналитика и реклама отключены и не могут быть " +
+                "включены в настройках. Игра доступна без ограничений.",
+                17f,
+                205,
+                215,
+                220);
+        }
 
         AddSpacer(content, 14f);
+
+        AddLinkButton(
+            content,
+            "Изменить ответ о возрасте",
+            ShowAgeQuestionFromSettings);
 
         AddLinkButton(
             content,
@@ -445,13 +738,26 @@ public class PrivacyPolicy3D : MonoBehaviour
             "Прочитать согласие на обработку данных для рекламы",
             ShowAdsConsentDocument);
 
-        CreateButton(
-            card,
-            "СОХРАНИТЬ ИЗМЕНЕНИЯ",
-            new Vector2(0.06f, 0.17f),
-            new Vector2(0.94f, 0.245f),
-            new Color32(56, 117, 76, 255),
-            SaveSettings);
+        if (isAdult)
+        {
+            CreateButton(
+                card,
+                "СОХРАНИТЬ ИЗМЕНЕНИЯ",
+                new Vector2(0.06f, 0.17f),
+                new Vector2(0.94f, 0.245f),
+                new Color32(56, 117, 76, 255),
+                SaveSettings);
+        }
+        else
+        {
+            CreateButton(
+                card,
+                "ЗАКРЫТЬ",
+                new Vector2(0.06f, 0.17f),
+                new Vector2(0.94f, 0.245f),
+                new Color32(62, 72, 78, 255),
+                CloseSettings);
+        }
 
         CreateButton(
             card,
@@ -464,6 +770,11 @@ public class PrivacyPolicy3D : MonoBehaviour
         refresh();
 
         FinishLayout(scroll, content);
+    }
+
+    private void ShowAgeQuestionFromSettings()
+    {
+        ShowAgeGateInternal(true, true);
     }
 
     private void SaveSettings()
@@ -614,6 +925,57 @@ public class PrivacyPolicy3D : MonoBehaviour
         statusText = AddConsentStatus(content);
     }
 
+    private static void AddAgeInfo(
+        RectTransform content,
+        PrivacyConsent3D.AgeCategory ageCategory)
+    {
+        AddHeader(content, "ВОЗРАСТНАЯ КАТЕГОРИЯ");
+
+        string text;
+
+        switch (ageCategory)
+        {
+            case PrivacyConsent3D.AgeCategory.Adult:
+                text = "Вы указали: 18 лет и старше. " +
+                    "Необязательные аналитика и реклама доступны " +
+                    "по вашему выбору.";
+                break;
+
+            case PrivacyConsent3D.AgeCategory.Minor:
+                text = "Вы указали: младше 18 лет. " +
+                    "Необязательные аналитика и реклама недоступны.";
+                break;
+
+            default:
+                text = "Возрастная категория не указана. " +
+                    "Укажите её, чтобы настроить необязательные функции.";
+                break;
+        }
+
+        AddParagraph(content, text, 17f, 205, 215, 220);
+    }
+
+    private static void AddDisabledSection(
+        RectTransform content,
+        string header,
+        string description,
+        string toggleLabel)
+    {
+        AddHeader(content, header);
+        AddParagraph(content, description, 18f, 205, 215, 220);
+
+        AddToggleRow(
+            content,
+            toggleLabel,
+            false,
+            null,
+            interactive: false);
+
+        TextMeshProUGUI status = AddConsentStatus(content);
+
+        SetUnavailableStatus(status);
+    }
+
     private static TextMeshProUGUI AddConsentStatus(
         RectTransform content)
     {
@@ -652,6 +1014,21 @@ public class PrivacyPolicy3D : MonoBehaviour
         Color color = granted
             ? new Color32(120, 210, 140, 255)
             : new Color32(230, 150, 120, 255);
+
+        text.color = color;
+        text.faceColor = color;
+    }
+
+    private static void SetUnavailableStatus(
+        TextMeshProUGUI text)
+    {
+        if (text == null)
+            return;
+
+        text.text =
+            "Недоступно для выбранной возрастной категории";
+
+        Color color = new Color32(150, 165, 175, 255);
 
         text.color = color;
         text.faceColor = color;
@@ -730,7 +1107,8 @@ public class PrivacyPolicy3D : MonoBehaviour
         RectTransform content,
         string label,
         bool initialValue,
-        UnityAction<bool> onChanged)
+        UnityAction<bool> onChanged,
+        bool interactive = true)
     {
         GameObject row = new GameObject(
             "Toggle_" + label,
@@ -812,6 +1190,20 @@ public class PrivacyPolicy3D : MonoBehaviour
         knobImage.type = Image.Type.Sliced;
         knobImage.color = Color.white;
         knobImage.raycastTarget = false;
+
+        if (!interactive)
+        {
+            /*
+             * Недоступный для возрастной категории переключатель:
+             * остаётся визуально выключенным и не принимает клики.
+             */
+            hitArea.raycastTarget = false;
+
+            switchImage.color = new Color32(52, 58, 62, 255);
+            knobImage.color = new Color32(148, 153, 158, 255);
+
+            return;
+        }
 
         PrivacyToggle3D toggle =
             row.AddComponent<PrivacyToggle3D>();

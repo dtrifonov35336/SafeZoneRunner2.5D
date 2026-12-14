@@ -21,8 +21,11 @@ public class PrivacyConsentTests
         "SafeZone_AnalyticsConsent",
         "SafeZone_AdsConsent",
         "SafeZone_PrivacyConsentVersion",
+        "SafeZone_ConsentTermsVersion",
         "SafeZone_AnalyticsConsentVersion",
         "SafeZone_AdsConsentVersion",
+        "SafeZone_AgeCategory",
+        "SafeZone_ConsentAgeCategory",
         LegacyKey
     };
 
@@ -53,6 +56,7 @@ public class PrivacyConsentTests
     private PropertyInfo hasAds;
 
     private int documentsVersion;
+    private int termsVersion;
 
     private readonly Dictionary<string, int> savedInts =
         new Dictionary<string, int>();
@@ -89,6 +93,15 @@ public class PrivacyConsentTests
             "PrivacyConsent3D.DocumentsVersion не найден.");
 
         documentsVersion = (int)versionField.GetValue(null);
+
+        FieldInfo termsField = consentType.GetField(
+            "ConsentTermsVersion", Flags);
+
+        Assert.IsNotNull(
+            termsField,
+            "PrivacyConsent3D.ConsentTermsVersion не найден.");
+
+        termsVersion = (int)termsField.GetValue(null);
 
         sourceType = consentType.GetNestedType("ConsentSource");
 
@@ -136,6 +149,12 @@ public class PrivacyConsentTests
 
         foreach (string key in StringKeys)
             PlayerPrefs.DeleteKey(key);
+
+        /*
+         * Согласия принимаются только в категории Adult:
+         * для проверок согласий фиксируем её как исходное состояние.
+         */
+        PlayerPrefs.SetInt("SafeZone_AgeCategory", 2);
 
         PlayerPrefs.Save();
 
@@ -216,11 +235,20 @@ public class PrivacyConsentTests
             PlayerPrefs.GetInt(
                 "SafeZone_PrivacyConsentVersion", -1));
         Assert.AreEqual(
-            documentsVersion,
+            termsVersion,
+            PlayerPrefs.GetInt(
+                "SafeZone_ConsentTermsVersion", -1));
+        Assert.AreEqual(
+            2,
+            PlayerPrefs.GetInt(
+                "SafeZone_ConsentAgeCategory", -1),
+            "Решение должно быть записано для категории Adult.");
+        Assert.AreEqual(
+            termsVersion,
             PlayerPrefs.GetInt(
                 "SafeZone_AnalyticsConsentVersion", -1));
         Assert.AreEqual(
-            documentsVersion,
+            termsVersion,
             PlayerPrefs.GetInt(
                 "SafeZone_AdsConsentVersion", -1));
 
@@ -292,8 +320,8 @@ public class PrivacyConsentTests
         Save(true, true, "FirstRun");
 
         PlayerPrefs.SetInt(
-            "SafeZone_PrivacyConsentVersion",
-            documentsVersion - 1);
+            "SafeZone_ConsentTermsVersion",
+            termsVersion - 1);
 
         PlayerPrefs.Save();
 
@@ -318,8 +346,10 @@ public class PrivacyConsentTests
         PlayerPrefs.SetInt("SafeZone_AnalyticsConsent", 5);
         PlayerPrefs.SetInt("SafeZone_AdsConsent", 0);
         PlayerPrefs.SetInt(
-            "SafeZone_PrivacyConsentVersion",
-            documentsVersion);
+            "SafeZone_ConsentTermsVersion",
+            termsVersion);
+        PlayerPrefs.SetInt(
+            "SafeZone_ConsentAgeCategory", 2);
         PlayerPrefs.Save();
 
         Reload();
