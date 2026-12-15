@@ -548,7 +548,7 @@ public class DailyLoginUI3D : MonoBehaviour
             card.transform,
             "ДЕНЬ " +
             (day + 1),
-            18f,
+            24f,
             current
                 ? new Color32(
                     244,
@@ -583,7 +583,7 @@ public class DailyLoginUI3D : MonoBehaviour
             "+" +
             Rewards[day] +
             " МОНЕТ",
-            24f,
+            32f,
             new Color32(
                 239,
                 224,
@@ -667,7 +667,7 @@ public class DailyLoginUI3D : MonoBehaviour
                 "StateButton",
                 card.transform,
                 state,
-                12f,
+                26f,
                 new Color32(
                     32,
                     51,
@@ -682,12 +682,12 @@ public class DailyLoginUI3D : MonoBehaviour
                 RectTransform
             >(),
             new Vector2(
-                0.13f,
-                0.10f
+                0.11f,
+                0.08f
             ),
             new Vector2(
-                0.87f,
-                0.31f
+                0.89f,
+                0.36f
             )
         );
 

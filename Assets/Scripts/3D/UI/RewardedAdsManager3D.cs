@@ -19,7 +19,7 @@ public class RewardedAdsManager3D : MonoBehaviour
     #pragma warning disable 0414
     [Header("Настройки рекламы")]
     [SerializeField]
-    private string rewardedAdUnitId = "demo-rewarded-yandex";
+    private string rewardedAdUnitId = "R-M-20283523-1";
     #pragma warning restore 0414
 
     /*
@@ -75,8 +75,8 @@ public class RewardedAdsManager3D : MonoBehaviour
         !string.IsNullOrWhiteSpace(rewardedAdUnitId);
 
     /*
-     * Yandex SDK supports its own demo ad unit IDs (demo-rewarded-yandex):
-     * the SDK's bundled RewardedAdComponent uses this exact ID by default.
+     * Yandex SDK supports its own demo ad unit IDs (the demo- prefix):
+     * the SDK's bundled RewardedAdComponent uses such an ID by default.
      * They return test ads and are intended for integration checks, so they
      * must not be rejected by the app. Production still needs a real ad unit
      * ID from the Yandex Advertising console.
@@ -123,7 +123,7 @@ public class RewardedAdsManager3D : MonoBehaviour
         {
             Debug.LogError(
                 "[RewardedAds] Не задан реальный ID рекламного блока. " +
-                "Укажите ID из консоли Яндекс Рекламы вместо demo-rewarded-yandex."
+                "Укажите ID из консоли Яндекс Рекламы."
             );
 
             return;
@@ -133,7 +133,7 @@ public class RewardedAdsManager3D : MonoBehaviour
         {
             Debug.LogWarning(
                 "[RewardedAds] Используется демо-блок Yandex " +
-                "(demo-rewarded-yandex). Это тестовая реклама; " +
+                "(" + rewardedAdUnitId + "). Это тестовая реклама; " +
                 "для релиза укажите реальный ID из консоли Яндекс Рекламы."
             );
         }
@@ -419,6 +419,8 @@ public class RewardedAdsManager3D : MonoBehaviour
             "[Privacy] Rewarded ad loading started (generation " +
             generation + ")");
         Debug.Log("[RewardedAds] Начинаем загрузку рекламы.");
+        Debug.Log(
+            "[RewardedAds] ID рекламного блока: " + rewardedAdUnitId);
 
         /*
          * В callback передаётся номер поколения. Поздний ответ старого
@@ -564,6 +566,9 @@ public class RewardedAdsManager3D : MonoBehaviour
             Debug.LogError(
                 "[RewardedAds] Ошибка показа: " + exception
             );
+
+            // Исключение показа не даёт права на награду.
+            rewardEarned = false;
 
             FinishAdAttempt(
                 "Не удалось показать рекламу."
@@ -797,6 +802,12 @@ public class RewardedAdsManager3D : MonoBehaviour
             "[RewardedAds] Ошибка показа: " +
             (args != null ? args.Message : "unknown")
         );
+
+        /*
+         * Ошибка показа не должна выдавать награду, даже если SDK
+         * успел прислать OnRewarded перед ошибкой.
+         */
+        rewardEarned = false;
 
         FinishAdAttempt(
             "Не удалось показать рекламу."

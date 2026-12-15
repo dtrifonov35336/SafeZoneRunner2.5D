@@ -243,14 +243,14 @@ public class PauseManager : MonoBehaviour
         panelImage.color = new Color32(24, 35, 40, 255);
 
         TMP_Text title = CreateText(
-            "Title", panelRect, "НАСТРОЙКИ", 32f,
+            "Title", panelRect, "НАСТРОЙКИ", 36f,
             new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0.5f, 1f), new Vector2(560f, 60f),
             new Vector2(0f, -35f));
         title.fontStyle = FontStyles.Bold;
 
         CreateText(
-            "VolumeLabel", panelRect, "ГРОМКОСТЬ", 22f,
+            "VolumeLabel", panelRect, "ГРОМКОСТЬ", 25f,
             new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0.5f, 1f), new Vector2(560f, 34f),
             new Vector2(0f, -105f));
@@ -270,7 +270,7 @@ public class PauseManager : MonoBehaviour
 
         CreateText(
             "DoubleJumpLabel", panelRect,
-            "УПРАВЛЕНИЕ ДВОЙНЫМ ПРЫЖКОМ", 22f,
+            "УПРАВЛЕНИЕ ДВОЙНЫМ ПРЫЖКОМ", 25f,
             new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0.5f, 1f), new Vector2(600f, 38f),
             new Vector2(0f, -290f));
@@ -288,7 +288,7 @@ public class PauseManager : MonoBehaviour
         }
 
         CreateText(
-            "PerformanceLabel", panelRect, "ПРОИЗВОДИТЕЛЬНОСТЬ", 22f,
+            "PerformanceLabel", panelRect, "ПРОИЗВОДИТЕЛЬНОСТЬ", 25f,
             new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0.5f, 1f), new Vector2(560f, 34f),
             new Vector2(0f, -555f));
@@ -434,7 +434,7 @@ public class PauseManager : MonoBehaviour
         button.onClick.AddListener(action);
 
         CreateText(
-            "Label", rect, label, 20f,
+            "Label", rect, label, 24f,
             Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f),
             Vector2.zero, Vector2.zero);
 

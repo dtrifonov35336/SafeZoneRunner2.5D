@@ -36,8 +36,8 @@ public class UpgradeRow : MonoBehaviour
             rect.anchorMax = new Vector2(1f, 0.5f);
             rect.pivot = new Vector2(0.5f, 0.5f);
 
-            rect.anchoredPosition = new Vector2(-50f, 28f);
-            rect.sizeDelta = new Vector2(-320f, 52f);
+            rect.anchoredPosition = new Vector2(-80f, 30f);
+            rect.sizeDelta = new Vector2(-380f, 128f);
 
             nameText.alignment = TextAlignmentOptions.Left;
             nameText.textWrappingMode = TextWrappingModes.Normal;
@@ -46,7 +46,7 @@ public class UpgradeRow : MonoBehaviour
             string description =
                 string.IsNullOrWhiteSpace(data.description)
                     ? ""
-                    : $"\n<size=16><color=#A9ADB2>{data.description}</color></size>";
+                    : $"\n<size=24><color=#A9ADB2>{data.description}</color></size>";
 
             nameText.text = data.displayName + description;
         }
@@ -66,6 +66,10 @@ public class UpgradeRow : MonoBehaviour
         {
             RectTransform rect = levelText.rectTransform;
 
+            /*
+             * Уровень сдвинут правее, чтобы не пересекаться со второй
+             * строкой длинного описания бонуса (например, у «Выносливости»).
+             */
             rect.anchoredPosition = new Vector2(110f, -28f);
             rect.sizeDelta = new Vector2(180f, 25f);
 

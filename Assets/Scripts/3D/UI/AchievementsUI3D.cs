@@ -594,7 +594,7 @@ public class AchievementsUI3D : MonoBehaviour
                     currentMode
                 );
 
-        const float cardHeight = 120f;
+        const float cardHeight = 196f;
         const float gap = 10f;
 
         contentRoot.anchorMin =
@@ -770,7 +770,7 @@ public class AchievementsUI3D : MonoBehaviour
             "Title",
             card.transform,
             definition.title,
-            17f,
+            25f,
             new Color32(
                 235,
                 236,
@@ -780,11 +780,11 @@ public class AchievementsUI3D : MonoBehaviour
             TextAlignmentOptions.Left,
             new Vector2(
                 0.035f,
-                0.64f
+                0.70f
             ),
             new Vector2(
                 0.63f,
-                0.92f
+                0.94f
             )
         );
 
@@ -792,7 +792,7 @@ public class AchievementsUI3D : MonoBehaviour
             "Description",
             card.transform,
             definition.description,
-            12f,
+            21f,
             new Color32(
                 169,
                 180,
@@ -802,11 +802,11 @@ public class AchievementsUI3D : MonoBehaviour
             TextAlignmentOptions.Left,
             new Vector2(
                 0.035f,
-                0.34f
+                0.31f
             ),
             new Vector2(
                 0.63f,
-                0.62f
+                0.68f
             )
         );
 
@@ -822,7 +822,7 @@ public class AchievementsUI3D : MonoBehaviour
             "Target",
             card.transform,
             target,
-            10f,
+            22f,
             new Color32(
                 124,
                 138,
@@ -832,11 +832,11 @@ public class AchievementsUI3D : MonoBehaviour
             TextAlignmentOptions.Left,
             new Vector2(
                 0.035f,
-                0.055f
+                0.03f
             ),
             new Vector2(
                 0.63f,
-                0.27f
+                0.25f
             )
         );
 
@@ -846,7 +846,7 @@ public class AchievementsUI3D : MonoBehaviour
             "+" +
             definition.reward +
             " МОНЕТ",
-            13f,
+            22f,
             new Color32(
                 241,
                 198,
@@ -856,11 +856,11 @@ public class AchievementsUI3D : MonoBehaviour
             TextAlignmentOptions.Center,
             new Vector2(
                 0.69f,
-                0.67f
+                0.63f
             ),
             new Vector2(
                 0.97f,
-                0.91f
+                0.93f
             )
         );
 
@@ -913,7 +913,7 @@ public class AchievementsUI3D : MonoBehaviour
                 "Status",
                 card.transform,
                 status,
-                11f,
+                21f,
                 new Color32(
                     31,
                     50,
@@ -929,7 +929,7 @@ public class AchievementsUI3D : MonoBehaviour
             >(),
             new Vector2(
                 0.69f,
-                0.10f
+                0.08f
             ),
             new Vector2(
                 0.97f,
@@ -976,7 +976,7 @@ public class AchievementsUI3D : MonoBehaviour
         List<ExpeditionTask3D> list =
             ExpeditionSystem3D.GetAll();
 
-        const float cardHeight = 120f;
+        const float cardHeight = 196f;
         const float gap = 10f;
 
         contentRoot.anchorMin =
@@ -1099,22 +1099,22 @@ public class AchievementsUI3D : MonoBehaviour
             "Title",
             card.transform,
             task.title,
-            17f,
+            25f,
             new Color32(235, 236, 230, 255),
             TextAlignmentOptions.Left,
-            new Vector2(0.035f, 0.64f),
-            new Vector2(0.63f, 0.92f)
+            new Vector2(0.035f, 0.70f),
+            new Vector2(0.63f, 0.94f)
         );
 
         CreateText(
             "Description",
             card.transform,
             task.description,
-            12f,
+            21f,
             new Color32(169, 180, 177, 255),
             TextAlignmentOptions.Left,
-            new Vector2(0.035f, 0.32f),
-            new Vector2(0.63f, 0.62f)
+            new Vector2(0.035f, 0.31f),
+            new Vector2(0.63f, 0.68f)
         );
 
         int progress =
@@ -1129,11 +1129,11 @@ public class AchievementsUI3D : MonoBehaviour
             progress +
             " / " +
             task.target,
-            10f,
+            22f,
             new Color32(124, 138, 136, 255),
             TextAlignmentOptions.Left,
-            new Vector2(0.035f, 0.055f),
-            new Vector2(0.63f, 0.27f)
+            new Vector2(0.035f, 0.03f),
+            new Vector2(0.63f, 0.25f)
         );
 
         string rewardText =
@@ -1153,10 +1153,10 @@ public class AchievementsUI3D : MonoBehaviour
             "Reward",
             card.transform,
             rewardText,
-            12f,
+            22f,
             new Color32(241, 198, 72, 255),
             TextAlignmentOptions.Center,
-            new Vector2(0.69f, 0.62f),
+            new Vector2(0.69f, 0.63f),
             new Vector2(0.97f, 0.93f)
         );
 
@@ -1194,7 +1194,7 @@ public class AchievementsUI3D : MonoBehaviour
                 "Status",
                 card.transform,
                 status,
-                11f,
+                21f,
                 new Color32(31, 50, 58, 255),
                 statusColor
             );
@@ -1203,7 +1203,7 @@ public class AchievementsUI3D : MonoBehaviour
             statusObject.GetComponent<
                 RectTransform
             >(),
-            new Vector2(0.69f, 0.10f),
+            new Vector2(0.69f, 0.08f),
             new Vector2(0.97f, 0.43f)
         );
 

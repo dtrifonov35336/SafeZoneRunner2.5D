@@ -325,6 +325,71 @@ public class DiamondEconomyIntegrationTests
             "В Unity Editor без подтверждённой рекламной награды " +
             "возрождение не должно происходить."
         );
+
+        Assert.IsFalse(
+            (bool)GetPrivate(revive, "waitingForAd"),
+            "После неудачного показа ожидание рекламы должно завершиться."
+        );
+
+        Assert.IsTrue(
+            (bool)GetPrivate(revive, "active"),
+            "После неудачного показа отсчёт должен быть возвращён."
+        );
+    }
+
+    [UnityTest]
+    public IEnumerator ReviveAd_ConfirmedReward_RevivesWithoutSpending()
+    {
+        yield return CreateHud();
+        yield return CreateRevive();
+
+        PlayerPrefs.SetInt(TotalKey, 100);
+        PlayerPrefs.Save();
+
+        SetPrivate(hud, "diamonds", 5);
+        SetPrivate(hud, "committedDiamonds", 5);
+
+        Call(revive, "StartCountdown");
+
+        /*
+         * Это состояние выставляется в OnReviveAd до вызова SDK.
+         * Сам onRewarded-колбэк вызывает DoRevive только после
+         * подтверждённого события SDK (см. RewardedAdsConsentPlayModeTests).
+         */
+        SetPrivate(revive, "waitingForAd", true);
+        SetPrivate(revive, "active", false);
+
+        Call(
+            revive,
+            "DoRevive",
+            1f,
+            "Возрождение (+1 HP)",
+            "ad",
+            0
+        );
+
+        Assert.IsTrue(
+            (bool)GetPrivate(revive, "revived"),
+            "Подтверждённая рекламная награда должна возрождать игрока."
+        );
+
+        Assert.AreEqual(
+            100,
+            PlayerPrefs.GetInt(TotalKey, 0),
+            "Рекламное возрождение не списывает алмазы."
+        );
+
+        Assert.AreEqual(
+            5,
+            HudDiamonds(),
+            "Баланс алмазов забега при рекламном возрождении не меняется."
+        );
+
+        Assert.AreEqual(
+            1f,
+            (float)Call(hud, "GetHealth"),
+            "После рекламного возрождения должно выставляться 1 HP."
+        );
     }
 
     [UnityTest]

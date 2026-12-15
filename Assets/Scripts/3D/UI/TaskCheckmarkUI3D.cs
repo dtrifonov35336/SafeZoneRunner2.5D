@@ -363,11 +363,12 @@ public class TaskCheckmarkUI3D : MonoBehaviour
 
             rowText.fontSize =
                 index == 0
-                    ? 20f
-                    : 18f;
+                    ? 24f
+                    : 22f;
 
-            rowText.enableAutoSizing =
-                false;
+            rowText.enableAutoSizing = true;
+            rowText.fontSizeMin = index == 0 ? 18f : 16f;
+            rowText.fontSizeMax = index == 0 ? 24f : 22f;
 
             rowText.textWrappingMode =
                 TextWrappingModes.NoWrap;

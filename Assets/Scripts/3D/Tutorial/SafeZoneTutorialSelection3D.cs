@@ -181,7 +181,7 @@ public class SafeZoneTutorialSelection3D : MonoBehaviour
             "ВЫБЕРИ ОБУЧЕНИЕ",
             new Vector2(0.06f, 0.79f),
             new Vector2(0.94f, 0.96f),
-            25f
+            28f
         );
 
         CreateButton(
@@ -304,7 +304,7 @@ public class SafeZoneTutorialSelection3D : MonoBehaviour
             labelObject.GetComponent<TextMeshProUGUI>();
 
         text.text = label;
-        text.fontSize = 20f;
+        text.fontSize = 24f;
         text.color = Color.white;
         text.alignment = TextAlignmentOptions.Center;
         text.raycastTarget = false;

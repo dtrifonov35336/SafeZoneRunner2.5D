@@ -400,7 +400,7 @@ public class PrivacySettingsUiPlayModeTests
     }
 
     [UnityTest]
-    public IEnumerator Settings_HasSinglePolicyReference()
+    public IEnumerator Settings_HasInternalPolicyButtonAndPublishedButtons()
     {
         yield return OpenSettings(true, true);
 
@@ -422,15 +422,34 @@ public class PrivacySettingsUiPlayModeTests
         }
 
         Assert.AreEqual(
-            1,
+            2,
             policyReferences,
-            "В окне настроек должна остаться одна ссылка на политику.");
+            "В окне настроек должны быть внутренняя кнопка политики " +
+            "и внешняя опубликованная версия.");
 
         Assert.IsNotNull(
             FindByName(
                 overlay.transform,
                 "ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ"),
             "Нижняя кнопка политики должна существовать.");
+
+        Assert.IsNotNull(
+            FindByName(
+                overlay.transform,
+                "ExternalLink_Политика конфиденциальности"),
+            "Должна существовать внешняя кнопка политики.");
+
+        Assert.IsNotNull(
+            FindByName(
+                overlay.transform,
+                "ExternalLink_Согласие на обработку аналитики"),
+            "Должна существовать внешняя кнопка согласия на аналитику.");
+
+        Assert.IsNotNull(
+            FindByName(
+                overlay.transform,
+                "ExternalLink_Согласие на рекламные технологии"),
+            "Должна существовать внешняя кнопка согласия на рекламу.");
     }
 
     // =========================================================

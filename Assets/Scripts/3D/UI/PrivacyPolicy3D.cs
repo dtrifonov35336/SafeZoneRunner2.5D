@@ -33,6 +33,28 @@ public class PrivacyPolicy3D : MonoBehaviour
     private const string AdsConsentResourcePath =
         "Privacy/consent_ads";
 
+    /*
+     * Опубликованные версии документов (GitHub Pages).
+     * Внутренние тексты в Resources/Privacy остаются основным
+     * источником для экранов просмотра. Внешние ссылки только
+     * открывают эти же опубликованные документы в браузере.
+     */
+    private const string PolicyPublishedUrl =
+        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/privacy_policy.html";
+
+    private const string AnalyticsConsentPublishedUrl =
+        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_analytics.html";
+
+    private const string AdsConsentPublishedUrl =
+        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_ads.html";
+
+    /*
+     * В рабочем режиме null — используется Application.OpenURL.
+     * Play Mode тесты подменяют callback, чтобы проверить URL и то,
+     * что открытие ссылки не меняет согласия, без запуска браузера.
+     */
+    private static Action<string> externalUrlOpener;
+
     private enum DocumentKind
     {
         Policy,
@@ -119,6 +141,78 @@ public class PrivacyPolicy3D : MonoBehaviour
             DocumentKind.AdsConsent);
     }
 
+    private static string GetPublishedDocumentUrl(DocumentKind kind)
+    {
+        switch (kind)
+        {
+            case DocumentKind.AnalyticsConsent:
+                return AnalyticsConsentPublishedUrl;
+
+            case DocumentKind.AdsConsent:
+                return AdsConsentPublishedUrl;
+
+            default:
+                return PolicyPublishedUrl;
+        }
+    }
+
+    private static bool IsPublishedDocumentUrl(string url)
+    {
+        return url == PolicyPublishedUrl ||
+               url == AnalyticsConsentPublishedUrl ||
+               url == AdsConsentPublishedUrl;
+    }
+
+    /*
+     * Открывает опубликованную версию документа во внешнем браузере.
+     * Никаких изменений согласий, возраста или draft-состояния здесь нет:
+     * клик по ссылке — только чтение документа, а не согласие.
+     */
+    private static bool OpenExternalDocument(DocumentKind kind)
+    {
+        return OpenExternalUrl(GetPublishedDocumentUrl(kind));
+    }
+
+    private static bool OpenExternalUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url) ||
+            !IsPublishedDocumentUrl(url))
+        {
+            Debug.LogWarning(
+                "[Privacy] Ссылка на опубликованный документ " +
+                "отклонена: недопустимый URL.");
+
+            return false;
+        }
+
+        try
+        {
+            Action<string> opener = externalUrlOpener;
+
+            if (opener != null)
+                opener(url);
+            else
+                Application.OpenURL(url);
+
+            return true;
+        }
+        catch (Exception exception)
+        {
+            /*
+             * Отсутствие браузера или ошибка внешнего запуска не должна
+             * блокировать игру: внутренний просмотр документа остаётся.
+             */
+            Debug.LogWarning(
+                "[Privacy] Не удалось открыть опубликованный документ " +
+                "во внешнем браузере: " + exception);
+
+            ShowToast(
+                "Не удалось открыть ссылку. Документ доступен внутри игры.");
+
+            return false;
+        }
+    }
+
     /// <summary>
     /// Экран первого запуска. Показывается только при отсутствии
     /// актуального решения. Без крестика закрытия.
@@ -202,7 +296,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI title = CreateText(
             card,
             "Перед продолжением",
-            32f,
+            38f,
             FontStyles.Bold);
 
         title.alignment = TextAlignmentOptions.Center;
@@ -212,7 +306,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.05f, 0.86f),
             new Vector2(0.95f, 0.97f));
 
-        EnableAutoSize(title, 18f, 32f);
+        EnableAutoSize(title, 22f, 38f);
 
         TextMeshProUGUI body = CreateText(
             card,
@@ -222,7 +316,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             "документам и не передаётся рекламным или " +
             "аналитическим сервисам.\n\n" +
             "Игра доступна независимо от вашего ответа.",
-            20f,
+            25f,
             FontStyles.Normal);
 
         body.alignment = TextAlignmentOptions.TopLeft;
@@ -232,7 +326,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.07f, 0.32f),
             new Vector2(0.93f, 0.84f));
 
-        EnableAutoSize(body, 13f, 22f);
+        EnableAutoSize(body, 18f, 25f);
 
         float adultBottom = allowCancel ? 0.22f : 0.13f;
 
@@ -381,7 +475,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI title = CreateText(
             card,
             "НАСТРОЙКИ КОНФИДЕНЦИАЛЬНОСТИ",
-            32f,
+            38f,
             FontStyles.Bold);
 
         SetRect(
@@ -389,7 +483,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.04f, 0.945f),
             new Vector2(0.96f, 0.99f));
 
-        EnableAutoSize(title, 20f, 32f);
+        EnableAutoSize(title, 22f, 38f);
 
         TextMeshProUGUI intro = CreateText(
             card,
@@ -398,7 +492,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             "самостоятельно выбрать, какие виды обработки " +
             "разрешить. Отказ не ограничивает доступ к основным " +
             "функциям игры.",
-            19f,
+            23f,
             FontStyles.Normal);
 
         intro.alignment = TextAlignmentOptions.TopLeft;
@@ -407,6 +501,8 @@ public class PrivacyPolicy3D : MonoBehaviour
             intro.rectTransform,
             new Vector2(0.05f, 0.855f),
             new Vector2(0.95f, 0.94f));
+
+        EnableAutoSize(intro, 18f, 23f);
 
         RectTransform content;
 
@@ -425,6 +521,11 @@ public class PrivacyPolicy3D : MonoBehaviour
             UpdateConsentStatus(adsStatus, draftAds);
         };
 
+        AddExternalLinkButton(
+            content,
+            "Открыть полную версию политики конфиденциальности",
+            DocumentKind.Policy);
+
         AddSection(
             content,
             "АНАЛИТИКА ИГРЫ",
@@ -440,6 +541,11 @@ public class PrivacyPolicy3D : MonoBehaviour
                 refresh();
             },
             out analyticsStatus);
+
+        AddExternalLinkButton(
+            content,
+            "Открыть полную версию согласия на аналитику",
+            DocumentKind.AnalyticsConsent);
 
         AddSpacer(content, 18f);
 
@@ -457,6 +563,11 @@ public class PrivacyPolicy3D : MonoBehaviour
                 refresh();
             },
             out adsStatus);
+
+        AddExternalLinkButton(
+            content,
+            "Открыть полную версию согласия на рекламу",
+            DocumentKind.AdsConsent);
 
         AddSpacer(content, 14f);
 
@@ -561,7 +672,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI title = CreateText(
             card,
             "КОНФИДЕНЦИАЛЬНОСТЬ",
-            32f,
+            38f,
             FontStyles.Bold);
 
         SetRect(
@@ -569,7 +680,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.06f, 0.93f),
             new Vector2(0.86f, 0.985f));
 
-        EnableAutoSize(title, 18f, 32f);
+        EnableAutoSize(title, 22f, 38f);
 
         CreateCloseButton(card, CloseSettings);
 
@@ -582,7 +693,7 @@ public class PrivacyPolicy3D : MonoBehaviour
                 : "Необязательные аналитика и реклама недоступны " +
                   "для выбранной возрастной категории. Основной " +
                   "игровой процесс доступен без ограничений.",
-            17f,
+            23f,
             FontStyles.Normal);
 
         intro.alignment = TextAlignmentOptions.TopLeft;
@@ -592,10 +703,12 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.06f, 0.845f),
             new Vector2(0.94f, 0.92f));
 
+        EnableAutoSize(intro, 18f, 23f);
+
         TextMeshProUGUI pendingStatus = CreateText(
             card,
             "Все изменения сохранены",
-            16f,
+            20f,
             FontStyles.Normal);
 
         pendingStatus.gameObject.name = "PendingStatus";
@@ -715,13 +828,38 @@ public class PrivacyPolicy3D : MonoBehaviour
                 "Для выбранной возрастной категории необязательные " +
                 "аналитика и реклама отключены и не могут быть " +
                 "включены в настройках. Игра доступна без ограничений.",
-                17f,
+                23f,
                 205,
                 215,
                 220);
         }
 
         AddSpacer(content, 14f);
+
+        AddParagraph(
+            content,
+            "Опубликованные версии документов (откроются в браузере):",
+            24f,
+            180,
+            200,
+            210);
+
+        AddExternalLinkButton(
+            content,
+            "Политика конфиденциальности",
+            DocumentKind.Policy);
+
+        AddExternalLinkButton(
+            content,
+            "Согласие на обработку аналитики",
+            DocumentKind.AnalyticsConsent);
+
+        AddExternalLinkButton(
+            content,
+            "Согласие на рекламные технологии",
+            DocumentKind.AdsConsent);
+
+        AddSpacer(content, 12f);
 
         AddLinkButton(
             content,
@@ -844,7 +982,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI title = CreateText(
             card,
             titleText,
-            30f,
+            38f,
             FontStyles.Bold);
 
         SetRect(
@@ -852,7 +990,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.04f, 0.92f),
             new Vector2(0.96f, 0.975f));
 
-        EnableAutoSize(title, 18f, 30f);
+        EnableAutoSize(title, 22f, 38f);
 
         RectTransform content;
 
@@ -865,7 +1003,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         AddParagraph(
             content,
             LoadText(resourcePath),
-            22f);
+            28f);
 
         CreateButton(
             card,
@@ -916,7 +1054,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         out TextMeshProUGUI statusText)
     {
         AddHeader(content, header);
-        AddParagraph(content, description, 18f, 205, 215, 220);
+        AddParagraph(content, description, 24f, 205, 215, 220);
         AddToggleRow(
             content,
             toggleLabel,
@@ -952,7 +1090,7 @@ public class PrivacyPolicy3D : MonoBehaviour
                 break;
         }
 
-        AddParagraph(content, text, 17f, 205, 215, 220);
+        AddParagraph(content, text, 23f, 205, 215, 220);
     }
 
     private static void AddDisabledSection(
@@ -962,7 +1100,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         string toggleLabel)
     {
         AddHeader(content, header);
-        AddParagraph(content, description, 18f, 205, 215, 220);
+        AddParagraph(content, description, 24f, 205, 215, 220);
 
         AddToggleRow(
             content,
@@ -982,20 +1120,20 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI status = CreateText(
             content,
             string.Empty,
-            16f,
+            21f,
             FontStyles.Normal);
 
         status.gameObject.name = "ConsentStatus";
         status.alignment = TextAlignmentOptions.TopLeft;
         status.margin = new Vector4(4f, 0f, 4f, 0f);
 
-        EnableAutoSize(status, 11f, 16f);
+        EnableAutoSize(status, 15f, 21f);
 
         LayoutElement layout =
             status.gameObject.AddComponent<LayoutElement>();
 
-        layout.minHeight = 26f;
-        layout.preferredHeight = 28f;
+        layout.minHeight = 34f;
+        layout.preferredHeight = 38f;
 
         return status;
     }
@@ -1051,7 +1189,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI header = CreateText(
             content,
             value,
-            24f,
+            31f,
             FontStyles.Bold);
 
         header.color = new Color32(120, 210, 140, 255);
@@ -1061,8 +1199,8 @@ public class PrivacyPolicy3D : MonoBehaviour
         LayoutElement layout =
             header.gameObject.AddComponent<LayoutElement>();
 
-        layout.minHeight = 30f;
-        layout.preferredHeight = 34f;
+        layout.minHeight = 40f;
+        layout.preferredHeight = 46f;
     }
 
     private static void AddParagraph(
@@ -1121,8 +1259,8 @@ public class PrivacyPolicy3D : MonoBehaviour
         LayoutElement layout =
             row.GetComponent<LayoutElement>();
 
-        layout.minHeight = 84f;
-        layout.preferredHeight = 84f;
+        layout.minHeight = 104f;
+        layout.preferredHeight = 104f;
 
         Image hitArea = row.GetComponent<Image>();
 
@@ -1135,7 +1273,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI text = CreateText(
             rowRect,
             label,
-            24f,
+            31f,
             FontStyles.Normal);
 
         text.alignment = TextAlignmentOptions.MidlineLeft;
@@ -1147,7 +1285,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         textRect.offsetMin = new Vector2(2f, 0f);
         textRect.offsetMax = Vector2.zero;
 
-        EnableAutoSize(text, 16f, 24f);
+        EnableAutoSize(text, 20f, 31f);
 
         GameObject switchObject = new GameObject(
             "Switch",
@@ -1214,13 +1352,26 @@ public class PrivacyPolicy3D : MonoBehaviour
         toggle.Configure(initialValue, onChanged);
     }
 
+    private static void AddExternalLinkButton(
+        RectTransform content,
+        string label,
+        DocumentKind kind)
+    {
+        AddLinkButton(
+            content,
+            label,
+            () => OpenExternalDocument(kind),
+            "ExternalLink_");
+    }
+
     private static void AddLinkButton(
         RectTransform content,
         string label,
-        UnityAction onClick)
+        UnityAction onClick,
+        string objectPrefix = "Link_")
     {
         GameObject go = new GameObject(
-            "Link_" + label,
+            objectPrefix + label,
             typeof(RectTransform),
             typeof(Image),
             typeof(LayoutElement));
@@ -1230,8 +1381,8 @@ public class PrivacyPolicy3D : MonoBehaviour
         LayoutElement layout =
             go.GetComponent<LayoutElement>();
 
-        layout.minHeight = 54f;
-        layout.preferredHeight = 54f;
+        layout.minHeight = 72f;
+        layout.preferredHeight = 72f;
 
         Image image = go.GetComponent<Image>();
 
@@ -1248,7 +1399,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI text = CreateText(
             go.GetComponent<RectTransform>(),
             label,
-            20f,
+            26f,
             FontStyles.Bold);
 
         SetRect(
@@ -1256,7 +1407,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.03f, 0.08f),
             new Vector2(0.97f, 0.92f));
 
-        EnableAutoSize(text, 13f, 20f);
+        EnableAutoSize(text, 17f, 26f);
 
         text.alignment = TextAlignmentOptions.Center;
     }
@@ -1540,7 +1691,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI text = CreateText(
             rect,
             label,
-            24f,
+            30f,
             FontStyles.Bold);
 
         SetRect(
@@ -1548,7 +1699,7 @@ public class PrivacyPolicy3D : MonoBehaviour
             new Vector2(0.04f, 0.10f),
             new Vector2(0.96f, 0.90f));
 
-        EnableAutoSize(text, 13f, 24f);
+        EnableAutoSize(text, 17f, 30f);
     }
 
     private static void CreateCloseButton(
@@ -1586,7 +1737,7 @@ public class PrivacyPolicy3D : MonoBehaviour
         TextMeshProUGUI cross = CreateText(
             closeRect,
             "×",
-            38f,
+            44f,
             FontStyles.Bold);
 
         SetRect(

@@ -69,7 +69,7 @@ public class HangarManager : MonoBehaviour
                 case "stamina":
                     data.displayName = "ВЫНОСЛИВОСТЬ";
                     data.description =
-                        "+8% к скорости восстановления после удара";
+                        "+8% к скорости восстановления";
                     break;
 
                 case "health":

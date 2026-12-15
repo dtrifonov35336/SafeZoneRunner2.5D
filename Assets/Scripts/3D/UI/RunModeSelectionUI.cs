@@ -216,7 +216,7 @@ public class RunModeSelectionUI : MonoBehaviour
             TextAnchor.UpperCenter;
 
         layout.childControlWidth = true;
-        layout.childControlHeight = false;
+        layout.childControlHeight = true;
         layout.childForceExpandWidth = true;
         layout.childForceExpandHeight = false;
 
@@ -229,20 +229,20 @@ public class RunModeSelectionUI : MonoBehaviour
                 "Eyebrow",
                 content.transform,
                 "ЗАБЕГ",
-                22f,
+                24f,
                 PrimaryText,
                 FontRole.DisplaySemi
             );
 
         eyebrow.characterSpacing = 5f;
-        AddHeight(eyebrow.gameObject, 31f);
+        AddHeight(eyebrow.gameObject, 40f);
 
         TMP_Text title =
             CreateText(
                 "Title",
                 content.transform,
                 "ВЫБЕРИТЕ РЕЖИМ",
-                52f,
+                58f,
                 PrimaryText,
                 FontRole.DisplayBold
             );
@@ -257,14 +257,14 @@ public class RunModeSelectionUI : MonoBehaviour
         }
 
         title.characterSpacing = 1.5f;
-        AddHeight(title.gameObject, 68f);
+        AddHeight(title.gameObject, 96f);
 
         TMP_Text subtitle =
             CreateText(
                 "Subtitle",
                 content.transform,
                 "Какой забег начать?",
-                24f,
+                27f,
                 SecondaryText,
                 FontRole.Body
             );
@@ -276,9 +276,9 @@ public class RunModeSelectionUI : MonoBehaviour
                 "чтобы пройти обучение.";
         }
 
-        AddHeight(subtitle.gameObject, 42f);
+        AddHeight(subtitle.gameObject, 74f);
 
-        AddSpacer(content.transform, 25f);
+        AddSpacer(content.transform, 20f);
 
         // -------------------------------------------------
         // SHELTER
@@ -326,14 +326,14 @@ public class RunModeSelectionUI : MonoBehaviour
             }
         }
 
-        AddHeight(shelter.gameObject, 170f);
+        AddHeight(shelter.gameObject, 184f);
 
         if (firstTutorialRun)
         {
             CreateTutorialCallout(panel.transform);
         }
 
-        AddSpacer(content.transform, 20f);
+        AddSpacer(content.transform, 16f);
 
         // -------------------------------------------------
         // INFINITE
@@ -368,19 +368,19 @@ public class RunModeSelectionUI : MonoBehaviour
             }
         }
 
-        AddHeight(infinite.gameObject, 170f);
+        AddHeight(infinite.gameObject, 184f);
 
         // -------------------------------------------------
         // BACK
         // -------------------------------------------------
 
-        AddSpacer(content.transform, 54f);
+        AddSpacer(content.transform, 36f);
 
         Button back =
             CreateSimpleButton(
                 content.transform,
                 "НАЗАД",
-                27f,
+                30f,
                 BackColor,
                 PrimaryText,
                 FontRole.DisplaySemi
@@ -425,7 +425,7 @@ public class RunModeSelectionUI : MonoBehaviour
             "TutorialInstruction",
             callout.transform,
             "ШАГ 1  ↓\nНАЖМИ НА «ДОБРАТЬСЯ ДО УБЕЖИЩА»",
-            27f,
+            30f,
             PrimaryText,
             FontRole.DisplaySemi
         );
@@ -439,7 +439,7 @@ public class RunModeSelectionUI : MonoBehaviour
         messageRect.offsetMax = new Vector2(-15f, -8f);
 
         message.alignment = TextAlignmentOptions.Center;
-        message.fontSize = 27f;
+        message.fontSize = 30f;
         message.raycastTarget = false;
     }
 
@@ -577,7 +577,7 @@ public class RunModeSelectionUI : MonoBehaviour
                 "Title",
                 textRoot.transform,
                 titleText,
-                32f,
+                36f,
                 PrimaryText,
                 FontRole.DisplayBold
             );
@@ -608,7 +608,7 @@ public class RunModeSelectionUI : MonoBehaviour
                 "Description",
                 textRoot.transform,
                 description,
-                21f,
+                25f,
                 SecondaryText,
                 FontRole.Body
             );

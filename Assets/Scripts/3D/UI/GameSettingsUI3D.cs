@@ -1334,7 +1334,7 @@ public class GameSettingsUI3D : MonoBehaviour
 
         TMP_Text text = labelObject.GetComponent<TMP_Text>();
         text.text = label;
-        text.fontSize = 15f;
+        text.fontSize = 21f;
         text.color = Color.white;
         text.alignment = TextAlignmentOptions.Center;
         text.raycastTarget = false;
@@ -1454,7 +1454,7 @@ public class GameSettingsUI3D : MonoBehaviour
                 labelObject.GetComponent<TextMeshProUGUI>();
 
             label.text = "ОБУЧЕНИЕ";
-            label.fontSize = 18;
+            label.fontSize = 26;
             label.alignment = TextAlignmentOptions.Center;
             label.color = Color.white;
             label.raycastTarget = false;
@@ -1543,7 +1543,7 @@ public class GameSettingsUI3D : MonoBehaviour
                 labelObject.GetComponent<TextMeshProUGUI>();
 
             label.text = "ПОЛИТИКА";
-            label.fontSize = 16;
+            label.fontSize = 25;
             label.alignment = TextAlignmentOptions.Center;
             label.color = Color.white;
             label.raycastTarget = false;
@@ -1621,13 +1621,13 @@ public class GameSettingsUI3D : MonoBehaviour
                 labelObject.GetComponent<TextMeshProUGUI>();
 
             label.text = "НАСТРОЙКИ ДАННЫХ";
-            label.fontSize = 14;
+            label.fontSize = 24;
             label.alignment = TextAlignmentOptions.Center;
             label.color = Color.white;
             label.raycastTarget = false;
             label.enableAutoSizing = true;
-            label.fontSizeMin = 10;
-            label.fontSizeMax = 15;
+            label.fontSizeMin = 16;
+            label.fontSizeMax = 25;
 
             if (TMP_Settings.defaultFontAsset != null)
                 label.font = TMP_Settings.defaultFontAsset;
@@ -1645,8 +1645,8 @@ public class GameSettingsUI3D : MonoBehaviour
         {
             buttonLabel.text = "НАСТРОЙКИ ДАННЫХ";
             buttonLabel.enableAutoSizing = true;
-            buttonLabel.fontSizeMin = 10;
-            buttonLabel.fontSizeMax = 15;
+            buttonLabel.fontSizeMin = 16;
+            buttonLabel.fontSizeMax = 25;
         }
 
         button.onClick.RemoveAllListeners();

@@ -140,7 +140,7 @@ public class ShopPack : MonoBehaviour
                 textRect.offsetMin = Vector2.zero;
                 textRect.offsetMax = Vector2.zero;
 
-                contentsText.fontSize = 17f;
+                contentsText.fontSize = 20f;
                 contentsText.enableAutoSizing = false;
                 contentsText.alignment = TextAlignmentOptions.Center;
                 contentsText.overflowMode = TextOverflowModes.Truncate;

@@ -96,6 +96,7 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
     private Image dimImage;
     private Image highlightImage;
+    private TutorialDimHole3D dimHole;
 
     private TextMeshProUGUI instructionText;
 
@@ -1016,6 +1017,16 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
             dimRect
         );
 
+        dimHole = TutorialDimHole3D.Create(
+            overlayRoot,
+            dimColor);
+
+        if (dimHole != null)
+        {
+            dimHole.transform.SetSiblingIndex(
+                dimObject.transform.GetSiblingIndex() + 1);
+        }
+
         GameObject highlightObject =
             new GameObject("Highlight");
 
@@ -1084,7 +1095,7 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
             textColor;
 
         instructionText.fontSize =
-            30f;
+            34f;
 
         instructionText.fontStyle =
             FontStyles.Normal;
@@ -1097,6 +1108,10 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
         instructionText.overflowMode =
             TextOverflowModes.Truncate;
+
+        instructionText.enableAutoSizing = true;
+        instructionText.fontSizeMin = 22f;
+        instructionText.fontSizeMax = 34f;
 
         instructionText.outlineWidth =
             0.18f;
@@ -1147,6 +1162,9 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
         dimImage.color =
             color;
+
+        if (dimHole != null)
+            dimHole.SetVisible(true);
     }
 
     private void ShowFullTutorialOverlay(
@@ -1428,6 +1446,9 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
         highlightRect.sizeDelta =
             size;
+
+        if (dimHole != null)
+            dimHole.SetHole(targetRect, highlightPadding);
     }
 
     // =========================================================
@@ -1870,6 +1891,7 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
         overlayRoot = null;
         dimImage = null;
         highlightImage = null;
+        dimHole = null;
         instructionText = null;
         currentTargetButton = null;
     }

@@ -1450,7 +1450,7 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
                 "Title",
                 panel,
                 altControlTitle,
-                36f
+                40f
             );
 
         SetPromptRect(
@@ -1465,7 +1465,7 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
                 "Message",
                 panel,
                 altControlMessage,
-                28f
+                32f
             );
 
         SetPromptRect(
@@ -1616,7 +1616,7 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
                 "Label",
                 rect,
                 label,
-                30f
+                34f
             );
 
         RectTransform textRect =
@@ -1777,17 +1777,17 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
     {
         PrepareSingleText(
             titleText,
-            46f
+            50f
         );
 
         PrepareSingleText(
             messageText,
-            32f
+            36f
         );
 
         PrepareSingleText(
             progressText,
-            24f
+            28f
         );
     }
 
@@ -3052,7 +3052,7 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
             labelObject.GetComponent<TextMeshProUGUI>();
 
         label.text = "ПРОПУСТИТЬ";
-        label.fontSize = 18f;
+        label.fontSize = 22f;
         label.color = Color.white;
         label.alignment = TextAlignmentOptions.Center;
         label.raycastTarget = false;
@@ -3125,10 +3125,10 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
             "ПРОПУСТИТЬ",
             new Vector2(250f, 70f),
             /*
-             * Справа сверху, но ниже верхней панели HUD,
-             * чтобы не перекрывать монеты и дистанцию.
+             * Ниже верхнего HUD: под блоками заданий и ресурсов
+             * остаётся свободная полоса, где кнопка ничего не закрывает.
              */
-            new Vector2(-32f, -160f),
+            new Vector2(-32f, -380f),
             SkipTutorial
         );
     }

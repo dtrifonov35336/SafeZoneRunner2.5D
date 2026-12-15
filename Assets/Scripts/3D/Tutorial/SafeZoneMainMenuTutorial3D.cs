@@ -34,6 +34,7 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
 
     private Image dimImage;
     private Image highlightImage;
+    private TutorialDimHole3D dimHole;
     private Image instructionBackground;
 
     private TMP_Text instructionText;
@@ -1349,6 +1350,16 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
 
         dimImage.raycastTarget = false;
 
+        dimHole = TutorialDimHole3D.Create(
+            overlayRoot,
+            dimImage.color);
+
+        if (dimHole != null)
+        {
+            dimHole.transform.SetSiblingIndex(
+                dimImage.transform.GetSiblingIndex() + 1);
+        }
+
         // =========================================================
         // HIGHLIGHT
         // =========================================================
@@ -1539,13 +1550,13 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
             1f;
 
         instructionText.fontSize =
-            28f;
+            32f;
 
         instructionText.fontSizeMin =
-            18f;
+            20f;
 
         instructionText.fontSizeMax =
-            28f;
+            32f;
 
         instructionText.enableAutoSizing =
             true;
@@ -1595,6 +1606,7 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
 
         dimImage = null;
         highlightImage = null;
+        dimHole = null;
         instructionBackground = null;
         instructionText = null;
         currentTargetButton = null;
@@ -1670,6 +1682,9 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
 
         dimImage.color =
             color;
+
+        if (dimHole != null)
+            dimHole.SetVisible(true);
     }
 
     private void ShowTargetOverlay(
@@ -1817,6 +1832,9 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
         rect.sizeDelta = new Vector2(
             Mathf.Max(size.x + 16f, 30f),
             Mathf.Max(size.y + 16f, 30f));
+
+        if (dimHole != null)
+            dimHole.SetHole(target, 8f);
     }
 
     private Camera GetTargetCamera(RectTransform target)
@@ -2202,7 +2220,7 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
     textObj.GetComponent<TMP_Text>();
 
         text.text = "OK";
-        text.fontSize = 23f;
+        text.fontSize = 26f;
         text.alignment =
             TextAlignmentOptions.Center;
 
@@ -2915,6 +2933,9 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
 
         rect.anchoredPosition +=
             offset;
+
+        if (dimHole != null)
+            dimHole.MoveOffset(offset);
     }
 
     private void RequestSkipTutorial()

@@ -101,12 +101,12 @@ public class TutorialSkipConfirmation3D : MonoBehaviour
             textObject.GetComponent<TextMeshProUGUI>();
 
         text.text = label;
-        text.fontSize = 20f;
+        text.fontSize = 23f;
         text.color = Color.white;
         text.alignment = TextAlignmentOptions.Center;
         text.enableAutoSizing = true;
-        text.fontSizeMin = 15f;
-        text.fontSizeMax = 20f;
+        text.fontSizeMin = 18f;
+        text.fontSizeMax = 23f;
         text.raycastTarget = false;
 
         if (TMP_Settings.defaultFontAsset != null)
@@ -176,7 +176,7 @@ public class TutorialSkipConfirmation3D : MonoBehaviour
             "ПРОПУСТИТЬ ОБУЧЕНИЕ?",
             new Vector2(0.06f, 0.72f),
             new Vector2(0.94f, 0.93f),
-            29f
+            32f
         );
 
         CreateText(
@@ -185,7 +185,7 @@ public class TutorialSkipConfirmation3D : MonoBehaviour
             message,
             new Vector2(0.08f, 0.32f),
             new Vector2(0.92f, 0.72f),
-            22f
+            25f
         );
 
         CreateButton(
@@ -236,7 +236,7 @@ public class TutorialSkipConfirmation3D : MonoBehaviour
 
         text.text = value;
         text.fontSize = fontSize;
-        text.fontSizeMin = 16f;
+        text.fontSizeMin = 18f;
         text.fontSizeMax = fontSize;
         text.enableAutoSizing = true;
         text.color = Color.white;
@@ -304,9 +304,9 @@ public class TutorialSkipConfirmation3D : MonoBehaviour
             textObject.GetComponent<TextMeshProUGUI>();
 
         text.text = label;
-        text.fontSize = 23f;
-        text.fontSizeMin = 17f;
-        text.fontSizeMax = 23f;
+        text.fontSize = 26f;
+        text.fontSizeMin = 19f;
+        text.fontSizeMax = 26f;
         text.enableAutoSizing = true;
         text.color = Color.white;
         text.alignment = TextAlignmentOptions.Center;

@@ -929,6 +929,134 @@ public class RewardedAdsConsentPlayModeTests
     }
 
     // =========================================================
+    // 12. ЗАКРЫТИЕ БЕЗ НАГРАДЫ, ОШИБКИ И ПОВТОРНЫЙ ЗАПУСК
+    // =========================================================
+
+    [UnityTest]
+    public IEnumerator DismissWithoutReward_NoSuccess_OneFailure()
+    {
+        SetField("isShowing", true);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(
+            0,
+            successCalls,
+            "Закрытие без OnRewarded не должно выдавать награду.");
+        Assert.AreEqual(1, failureCalls);
+        StringAssert.Contains(
+            "закрыта до получения награды", lastFailure);
+        Assert.IsFalse(Bool("isShowing"));
+        Assert.IsFalse(Bool("rewardEarned"));
+
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(
+            1,
+            failureCalls,
+            "Повторное событие закрытия не должно вызывать callback.");
+    }
+
+    [UnityTest]
+    public IEnumerator FailedToShow_NoReward_OneFailure()
+    {
+        SetField("isShowing", true);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        InvokeFailedToShow("no fill");
+        yield return null;
+
+        Assert.AreEqual(
+            0,
+            successCalls,
+            "Ошибка показа не должна выдавать награду.");
+        Assert.AreEqual(1, failureCalls);
+        StringAssert.Contains("Не удалось показать", lastFailure);
+        Assert.IsFalse(Bool("isShowing"));
+        Assert.IsFalse(Bool("rewardEarned"));
+    }
+
+    [UnityTest]
+    public IEnumerator FailedToShow_AfterReward_StillNoReward()
+    {
+        SetField("isShowing", true);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        InvokeRewarded();
+        Assert.IsTrue(Bool("rewardEarned"));
+
+        InvokeFailedToShow("show error");
+        yield return null;
+
+        Assert.AreEqual(
+            0,
+            successCalls,
+            "Ошибка показа должна отменять даже ранее пришедший OnRewarded.");
+        Assert.AreEqual(1, failureCalls);
+        Assert.IsFalse(Bool("rewardEarned"));
+        Assert.IsFalse(Bool("isShowing"));
+    }
+
+    [UnityTest]
+    public IEnumerator ShowWhileShowing_Rejected_FirstAttemptStillSucceeds()
+    {
+        SetField("isShowing", true);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        int blockedCandidates = 0;
+        bool secondResult = Show(
+            () => successCalls += 100,
+            _ => blockedCandidates++,
+            "shop_coins");
+
+        Assert.IsFalse(
+            secondResult,
+            "Второй одновременный показ запускаться не должен.");
+        Assert.AreEqual(1, blockedCandidates);
+        Assert.AreEqual(0, successCalls);
+        Assert.AreEqual(0, failureCalls);
+
+        InvokeRewarded();
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(1, successCalls);
+        Assert.AreEqual(0, failureCalls);
+        Assert.IsFalse(Bool("isShowing"));
+    }
+
+    [Test]
+    public void CurrentLoadFailure_ResetsLoading_AllowsRetry_NoReward()
+    {
+        SetField("isShowing", false);
+        SetField("isLoading", true);
+        fLoadGeneration.SetValue(manager, 5);
+        fRewardedAd.SetValue(manager, null);
+
+        InvokeFailedToLoad("no fill", generation: 5);
+
+        Assert.IsFalse(
+            Bool("isLoading"),
+            "Ошибка загрузки должна снимать состояние загрузки.");
+        Assert.AreEqual(5, (int)fLoadGeneration.GetValue(manager));
+        Assert.AreEqual(0, successCalls);
+        Assert.AreEqual(0, failureCalls);
+        Assert.IsFalse(Bool("rewardEarned"));
+
+        Assert.IsTrue(
+            TryBeginLoad(out int retryGeneration),
+            "После ошибки загрузки повторная попытка должна быть возможна.");
+        Assert.Greater(retryGeneration, 5);
+    }
+
+    // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
 
@@ -993,6 +1121,22 @@ public class RewardedAdsConsentPlayModeTests
         mHandleFailedToShow.Invoke(
             manager,
             new[] { (object)null, args });
+    }
+
+    private void InvokeFailedToLoad(string message, int generation)
+    {
+        Type argsType =
+            mHandleAdFailedToLoad.GetParameters()[0].ParameterType;
+
+        object args = Activator.CreateInstance(argsType);
+
+        argsType
+            .GetProperty("Message")
+            .SetValue(args, message);
+
+        mHandleAdFailedToLoad.Invoke(
+            manager,
+            new[] { args, (object)generation });
     }
 
     private bool Show(
