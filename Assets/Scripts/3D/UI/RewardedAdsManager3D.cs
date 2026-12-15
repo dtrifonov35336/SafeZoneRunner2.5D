@@ -72,8 +72,18 @@ public class RewardedAdsManager3D : MonoBehaviour
     private Action<string> failureCallback;
 
     private bool HasConfiguredAdUnit =>
-        !string.IsNullOrWhiteSpace(rewardedAdUnitId) &&
-        !rewardedAdUnitId.StartsWith(
+        !string.IsNullOrWhiteSpace(rewardedAdUnitId);
+
+    /*
+     * Yandex SDK supports its own demo ad unit IDs (demo-rewarded-yandex):
+     * the SDK's bundled RewardedAdComponent uses this exact ID by default.
+     * They return test ads and are intended for integration checks, so they
+     * must not be rejected by the app. Production still needs a real ad unit
+     * ID from the Yandex Advertising console.
+     */
+    private bool IsDemoAdUnit =>
+        rewardedAdUnitId != null &&
+        rewardedAdUnitId.StartsWith(
             "demo-",
             StringComparison.OrdinalIgnoreCase);
 
@@ -117,6 +127,15 @@ public class RewardedAdsManager3D : MonoBehaviour
             );
 
             return;
+        }
+
+        if (IsDemoAdUnit)
+        {
+            Debug.LogWarning(
+                "[RewardedAds] Используется демо-блок Yandex " +
+                "(demo-rewarded-yandex). Это тестовая реклама; " +
+                "для релиза укажите реальный ID из консоли Яндекс Рекламы."
+            );
         }
 
         if (!PrivacyConsent3D.HasAdsConsent)
