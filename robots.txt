@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://dtrifonov35336.github.io/SafeZoneRunner2.5D/sitemap.xml

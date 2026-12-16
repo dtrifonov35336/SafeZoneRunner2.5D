@@ -1,0 +1,27 @@
+{
+  "name": "Safe Zone Runner",
+  "short_name": "Safe Zone Runner",
+  "description": "Постапокалиптический 2.5D-раннер для Android: два режима, шесть героев, снаряжение и Ангар.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090807",
+  "theme_color": "#090807",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
