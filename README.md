@@ -2,7 +2,7 @@
 
 Промо-страница мобильной игры **Safe Zone Runner**: тёмный постапокалиптический стиль, свежие скриншоты от 16.12.2026, актуальные механики, интерактивная галерея и адаптив под телефоны, планшеты и десктоп.
 
-**Опубликовано:** https://dtrifonov35336.github.io/SafeZoneRunner2.5D/
+**Опубликовано:** https://zgamesru.github.io/SafeZoneRunner2.5D/
 
 **Карточка игры в RuStore:** https://www.rustore.ru/catalog/app/com.zgames.safezonerunner
 
@@ -48,9 +48,9 @@ python -m http.server 4173 --directory landing
 ```js
 window.SAFE_ZONE_CONFIG = {
   rustoreUrl: "https://www.rustore.ru/catalog/app/com.zgames.safezonerunner",
-  shareUrl: "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/",
+  shareUrl: "https://zgamesru.github.io/SafeZoneRunner2.5D/",
   ambientUrl: "assets/ambient.ogg",
-  developerUrl: "https://github.com/dtrifonov35336"
+  developerUrl: "https://github.com/zgamesru"
 };
 ```
 
@@ -168,9 +168,9 @@ python tools/prepare_assets.py
 
 ## Публикация (GitHub Pages)
 
-Сайт уже опубликован на GitHub Pages из ветки **`gh-pages`** репозитория `dtrifonov35336/SafeZoneRunner2.5D`:
+Сайт уже опубликован на GitHub Pages из ветки **`gh-pages`** репозитория `zgamesru/SafeZoneRunner2.5D`:
 
-**https://dtrifonov35336.github.io/SafeZoneRunner2.5D/**
+**https://zgamesru.github.io/SafeZoneRunner2.5D/**
 
 Особенности публикации:
 

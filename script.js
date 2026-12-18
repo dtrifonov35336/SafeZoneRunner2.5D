@@ -9,7 +9,7 @@
     rustoreUrl: "https://www.rustore.ru/catalog/app/com.zgames.safezonerunner",
     shareUrl: "",
     ambientUrl: "assets/ambient.ogg",
-    developerUrl: "https://github.com/dtrifonov35336",
+    developerUrl: "https://github.com/zgamesru",
     ...(window.SAFE_ZONE_CONFIG || {})
   };
 

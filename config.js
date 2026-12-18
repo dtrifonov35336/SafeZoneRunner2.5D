@@ -8,11 +8,11 @@ window.SAFE_ZONE_CONFIG = {
   rustoreUrl: "https://www.rustore.ru/catalog/app/com.zgames.safezonerunner",
 
   // Постоянный адрес лендинга на GitHub Pages. Используется в «Поделиться».
-  shareUrl: "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/",
+  shareUrl: "https://zgamesru.github.io/SafeZoneRunner2.5D/",
 
   // Фоновая музыка (включается только вручную кнопкой в шапке).
   ambientUrl: "assets/ambient.ogg",
 
   // Ссылка на разработчика в подвале.
-  developerUrl: "https://github.com/dtrifonov35336"
+  developerUrl: "https://github.com/zgamesru"
 };
