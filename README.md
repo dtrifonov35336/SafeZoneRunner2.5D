@@ -4,6 +4,8 @@
 
 **Опубликовано:** https://dtrifonov35336.github.io/SafeZoneRunner2.5D/
 
+**Карточка игры в RuStore:** https://www.rustore.ru/catalog/app/com.zgames.safezonerunner
+
 Сайт статический, без сборщика и внешних зависимостей: шрифты, изображения и звук лежат локально. Cookie, счётчиков и сторонних запросов нет.
 
 ---
@@ -45,16 +47,16 @@ python -m http.server 4173 --directory landing
 
 ```js
 window.SAFE_ZONE_CONFIG = {
-  rustoreUrl: "https://www.rustore.ru/catalog/search?q=Safe%20Zone%20Runner",
+  rustoreUrl: "https://www.rustore.ru/catalog/app/com.zgames.safezonerunner",
   shareUrl: "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/",
   ambientUrl: "assets/ambient.ogg",
   developerUrl: "https://github.com/dtrifonov35336"
 };
 ```
 
-- **`rustoreUrl`** — сейчас поиск по названию (карточка приложения ещё не опубликована по прямой ссылке). Когда появится прямая ссылка, замените на неё, например:
+- **`rustoreUrl`** — прямая ссылка на карточку игры в RuStore:
   `https://www.rustore.ru/catalog/app/com.zgames.safezonerunner`.
-  Все кнопки `data-rustore` (шапка, hero, мобильное меню, герои, CTA, FAQ-лайтбокс, подвал, нижняя панель) обновятся автоматически. Сейчас временный адрес открывает поиск RuStore.
+  Её используют все кнопки `data-rustore` (шапка, hero, мобильное меню, герои, CTA, FAQ-лайтбокс, подвал, нижняя панель) и ссылка «Страница в RuStore». Ссылка проверена 18.12.2026.
 - **`shareUrl`** — адрес для кнопок «Поделиться»; если оставить пустым, возьмётся текущий URL страницы.
 - **`ambientUrl`** — фоновая музыка. Запускается только вручную по кнопке в шапке, по умолчанию выключена.
 - **`developerUrl`** — ссылка разработчика в подвале.
@@ -185,7 +187,7 @@ python tools/prepare_assets.py
 
 ## Что проверить перед публикацией в RuStore / Яндекс Играх
 
-- заменить `rustoreUrl` с поиска на прямую ссылку карточки игры, когда она появится;
+- `rustoreUrl` уже указывает на карточку игры: `https://www.rustore.ru/catalog/app/com.zgames.safezonerunner`; при смене адреса карточки обновите его в `config.js` и в `index.html`;
 - проверить, что `shareUrl` и `og:url` / `og:image` в `index.html` указывают на постоянный адрес (сейчас — GitHub Pages);
 - при изменении доступности героев обновить статусы (см. раздел выше);
 - после изменений открыть сайт с телефона и проверить, что все постеры и телефонные кадры отображаются без обрезки и растяжения.

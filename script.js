@@ -6,7 +6,7 @@
   "use strict";
 
   const config = {
-    rustoreUrl: "https://www.rustore.ru/catalog/search?q=Safe%20Zone%20Runner",
+    rustoreUrl: "https://www.rustore.ru/catalog/app/com.zgames.safezonerunner",
     shareUrl: "",
     ambientUrl: "assets/ambient.ogg",
     developerUrl: "https://github.com/dtrifonov35336",

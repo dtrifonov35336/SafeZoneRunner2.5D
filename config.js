@@ -1,13 +1,11 @@
 /**
  * Safe Zone Runner — настройки лендинга.
  *
- * Когда карточка игры в RuStore будет опубликована, замените rustoreUrl
- * на прямую ссылку вида:
- *   https://www.rustore.ru/catalog/app/com.zgames.safezonerunner
- * Пока здесь поиск по названию — кнопки уже работают и ведут в RuStore.
+ * Прямая ссылка на карточку игры в RuStore (проверена 18.12.2026).
+ * Используется всеми кнопками «Скачать в RuStore» и ссылкой в подвале.
  */
 window.SAFE_ZONE_CONFIG = {
-  rustoreUrl: "https://www.rustore.ru/catalog/search?q=Safe%20Zone%20Runner",
+  rustoreUrl: "https://www.rustore.ru/catalog/app/com.zgames.safezonerunner",
 
   // Постоянный адрес лендинга на GitHub Pages. Используется в «Поделиться».
   shareUrl: "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/",
