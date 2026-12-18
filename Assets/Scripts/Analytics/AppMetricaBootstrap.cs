@@ -87,6 +87,16 @@ public static partial class AppMetricaBootstrap
     public static Action<string, string> TestEventObserver;
     public static Action<string> TestRevenueObserver;
     public static Action<string> TestAdRevenueObserver;
+
+    /*
+     * Тестовые швы вместо синхронного вызова SDK в Editor/Development-
+     * тестах. null — штатная editor-заглушка (успешный вызов);
+     * установленный делегат может бросить исключение или сохранить
+     * диагностические данные. В Android-сборке эти швы не используются.
+     */
+    public static Action<string, string> TestReportEventSender;
+    public static Action<string> TestReportRevenueSender;
+    public static Action<string> TestReportAdRevenueSender;
 #endif
 
     [RuntimeInitializeOnLoadMethod(
@@ -106,10 +116,14 @@ public static partial class AppMetricaBootstrap
         applicationInForeground = true;
         currentSessionNumber = 0;
         ResetAdAnalyticsState();
+        ResetCommerceAnalyticsState();
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         TestEventObserver = null;
         TestRevenueObserver = null;
         TestAdRevenueObserver = null;
+        TestReportEventSender = null;
+        TestReportRevenueSender = null;
+        TestReportAdRevenueSender = null;
 #endif
     }
 
@@ -213,6 +227,7 @@ public static partial class AppMetricaBootstrap
 
         // Возобновляем штатную сессию, только если приложение на переднем плане.
         StartSessionIfAllowed();
+        RetryPendingRevenueAfterLifecycleChange();
     }
 
     /// <summary>
@@ -281,6 +296,7 @@ public static partial class AppMetricaBootstrap
             }
 
             StartSessionIfAllowed();
+            RetryPendingRevenueAfterLifecycleChange();
 
 #if DEVELOPMENT_BUILD
             AppMetrica.SendEventsBuffer();
@@ -304,6 +320,7 @@ public static partial class AppMetricaBootstrap
         ActivationCount++;
         IsSendingEnabled = true;
         StartSessionIfAllowed();
+        RetryPendingRevenueAfterLifecycleChange();
 
         Debug.Log(
             "[Privacy] AppMetrica initialized with minimal " +
@@ -329,7 +346,10 @@ public static partial class AppMetricaBootstrap
         if (paused)
             PauseSessionIfActive();
         else
+        {
             StartSessionIfAllowed();
+            RetryPendingRevenueAfterLifecycleChange();
+        }
     }
 
     /// <summary>Завершение приложения: закрываем штатную сессию SDK.</summary>
@@ -448,7 +468,23 @@ public static partial class AppMetricaBootstrap
         AnalyticsPayload payload,
         bool requireAdsConsent)
     {
-        string json = payload == null ? null : payload.ToJson();
+        string json = null;
+
+        if (payload != null)
+        {
+            try
+            {
+                json = payload.ToJson();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(
+                    "[Analytics] Event payload serialization failed for " +
+                    eventName + ": " + exception.GetType().Name);
+                return false;
+            }
+        }
+
         return SendRawEvent(eventName, json, requireAdsConsent);
     }
 
@@ -463,32 +499,58 @@ public static partial class AppMetricaBootstrap
         if (!IsValidEventName(eventName))
             return false;
 
-        TrackedEventCount++;
-
         string payload = string.IsNullOrWhiteSpace(jsonValue)
             ? null
             : jsonValue;
 
-#if UNITY_ANDROID && !UNITY_EDITOR
         try
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
             if (payload == null)
                 AppMetrica.ReportEvent(eventName);
             else
                 AppMetrica.ReportEvent(eventName, payload);
+#elif UNITY_EDITOR || DEVELOPMENT_BUILD
+            Action<string, string> sender = TestReportEventSender;
+
+            if (sender != null)
+                sender(eventName, payload);
+#endif
         }
         catch (Exception exception)
         {
             Debug.LogWarning(
                 "[Analytics] AppMetrica.ReportEvent failed for " +
                 eventName + ": " + exception.GetType().Name);
+            return false;
         }
-#endif
 
+        TrackedEventCount++;
         NotifyEventObserver(eventName, payload ?? "{}");
         DebugLog(
             "[Analytics] " + eventName + " " + (payload ?? "{}"));
         return true;
+    }
+
+    /// <summary>
+    /// Повторные попытки для незавершённых Revenue/Ad Revenue. Вызывается
+    /// только на явных точках жизненного цикла (активация, возврат согласия,
+    /// foreground) и никогда не запускает цикл/таймер. Каждая попытка —
+    /// синхронный вызов SDK в главном потоке; серверного подтверждения нет.
+    /// </summary>
+    private static void RetryPendingRevenueAfterLifecycleChange()
+    {
+        try
+        {
+            RetryPendingPurchaseAnalytics();
+            RetryPendingAdRevenue();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Pending revenue retry failed: " +
+                exception.GetType().Name);
+        }
     }
 
     private static bool IsValidEventName(string eventName)

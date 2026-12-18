@@ -6,8 +6,21 @@ using UnityEngine;
 /// <summary>
 /// Коммерческая аналитика RuStore Pay.
 ///
-/// purchase_succeeded и Revenue отправляются ровно один раз на purchaseId:
-/// журнал хранит только стабильный SHA-256-хеш идентификатора покупки.
+/// Исходный purchaseId остаётся только во внутренней логике RuStore
+/// (ShopManager: GrantPurchaseOnce/GetPurchase/UpdateAcknowledgement).
+/// В AppMetrica он не передаётся: purchase_succeeded и Revenue.Payload не
+/// содержат purchase_id. Локальный журнал идемпотентности использует
+/// только стабильный SHA-256-хеш идентификатора.
+///
+/// Состояние выдачи товара (ShopManager) отделено от состояния отправки
+/// purchase_succeeded и Revenue. Для незавершённых вызовов SDK хранится
+/// минимальная запись: товар, цена в минорных единицах, валюта,
+/// количество, sandbox, price_source и два флага. Сырой purchaseId и
+/// платёжные реквизиты в ней не сохраняются. Повторная попытка идёт
+/// только по явным триггерам жизненного цикла (активация, возврат
+/// согласия, foreground, повторный callback) и использует сохранённые
+/// подтверждённые данные, не инициируя новую покупку.
+///
 /// Сумма Revenue берётся из подтверждённого ProductPurchase.price/currency
 /// (минорные единицы RuStore переводятся в micros для AppMetrica).
 /// Если подтверждённая сумма недоступна, допускается официальная цена
@@ -18,6 +31,32 @@ public static partial class AppMetricaBootstrap
 {
     private const string PurchaseSuccessKeyPrefix =
         "SafeZone_AnalyticsPurchaseSuccess_";
+
+    private const string PurchasePendingStoreKey =
+        "SafeZone_AnalyticsPurchasePending";
+
+    private static bool isFlushingPurchasePending;
+
+    [Serializable]
+    private sealed class PurchasePendingState
+    {
+        public string keyHash;
+        public string productId;
+        public int priceMinor;
+        public string currency;
+        public int quantity;
+        public bool sandbox;
+        public string priceSource;
+        public bool eventSent;
+        public bool revenuePending;
+    }
+
+    [Serializable]
+    private sealed class PurchasePendingStore
+    {
+        public List<PurchasePendingState> items =
+            new List<PurchasePendingState>();
+    }
 
     private static readonly string[] PriceSources =
     {
@@ -105,8 +144,18 @@ public static partial class AppMetricaBootstrap
 
     /// <summary>
     /// Фиксирует успешную покупку строго после подтверждения RuStore и
-    /// проверки соответствия товара. Повторный вызов с тем же purchaseId
-    /// (callback, restore, перезапуск) ничего не отправляет.
+    /// проверки соответствия товара. Исходный purchaseId используется
+    /// только для вычисления SHA-256-ключа и не попадает в AppMetrica.
+    ///
+    /// Повторный вызов с тем же purchaseId (callback, restore, перезапуск):
+    ///  * не выдаёт товар повторно (это отдельный журнал ShopManager);
+    ///  * не отправляет purchase_succeeded повторно, если SDK его принял;
+    ///  * может безопасно повторить только незавершённую часть Revenue
+    ///    или события по сохранённой записи.
+    ///
+    /// Возвращает true, только если в этом вызове purchase_succeeded был
+    /// передан SDK без синхронного исключения. Это не подтверждение
+    /// доставки на сервер AppMetrica.
     /// </summary>
     public static bool TrackPurchaseSucceeded(
         string requestedProductId,
@@ -132,80 +181,60 @@ public static partial class AppMetricaBootstrap
         if (!CanSendAnalytics(requireAdsConsent: false))
             return false;
 
-        string ledgerKey = PurchaseSuccessKeyPrefix +
+        string keyHash =
             PurchaseAnalyticsLogic.StablePurchaseKey(purchaseId);
+        string successKey = PurchaseSuccessKeyPrefix + keyHash;
+        bool eventAlreadySent = PlayerPrefs.GetInt(successKey, 0) == 1;
 
-        if (PlayerPrefs.GetInt(ledgerKey, 0) == 1)
-            return false;
+        PurchasePendingStore store = LoadPurchasePendingStore();
+        PurchasePendingState state = FindPurchasePending(store, keyHash);
 
-        string normalizedCurrency = null;
-        PurchaseAnalyticsLogic.TryNormalizeCurrency(
-            currency,
-            out normalizedCurrency);
-
-        bool hasPrice =
-            priceMinor > 0 && normalizedCurrency != null;
-
-        string safePriceSource = NormalizePriceSource(priceSource);
-
-        AnalyticsPayload payload = new AnalyticsPayload()
-            .AddString(
-                AnalyticsParams.ProductId,
-                requestedProductId)
-            .AddString(
-                AnalyticsParams.PurchaseId,
-                purchaseId,
-                200)
-            .AddString(
-                AnalyticsParams.PurchaseStatus,
-                AnalyticsValues.PurchaseStatusSucceeded)
-            .AddString(
-                AnalyticsParams.PaymentProvider,
-                AnalyticsValues.PaymentProviderRuStorePay)
-            .AddInt(AnalyticsParams.Quantity, quantity)
-            .AddBool(AnalyticsParams.Sandbox, sandbox);
-
-        if (hasPrice)
+        if (state == null)
         {
-            payload
-                .AddNumber(
-                    AnalyticsParams.Price,
-                    PurchaseAnalyticsLogic.PriceMinorToMajor(
-                        priceMinor,
-                        normalizedCurrency))
-                .AddString(
-                    AnalyticsParams.Currency,
-                    normalizedCurrency)
-                .AddChoice(
-                    AnalyticsParams.PriceSource,
-                    safePriceSource,
-                    PriceSources);
-        }
+            /*
+             * Если purchase_succeeded уже был принят SDK, а незавершённой
+             * записи нет — вся аналитика этой покупки завершена. Повторный
+             * callback/restore/перезапуск ничего не отправляет.
+             */
+            if (eventAlreadySent)
+                return false;
 
-        /*
-         * Фиксируем факт обработки до отправки: при падении между
-         * записью и вызовом SDK возможна потеря одного события, но не
-         * дублирование выручки после повторного callback или перезапуска.
-         */
-        PlayerPrefs.SetInt(ledgerKey, 1);
-        PlayerPrefs.Save();
-
-        bool sent = SendGameEvent(
-            AnalyticsEvents.PurchaseSucceeded,
-            payload);
-
-        if (sent && !sandbox && hasPrice)
-        {
-            ReportPurchaseRevenue(
+            state = CreatePurchasePendingState(
+                keyHash,
                 requestedProductId,
-                purchaseId,
                 priceMinor,
-                normalizedCurrency,
+                currency,
                 quantity,
-                safePriceSource);
+                sandbox,
+                priceSource);
+
+            store.items.Add(state);
+
+            /*
+             * Сохраняем намерение до вызова SDK: при обрыве процесса
+             * незавершённая часть останется для безопасного повтора.
+             */
+            SavePurchasePendingStore(store);
+        }
+        else
+        {
+            if (eventAlreadySent && !state.eventSent)
+                state.eventSent = true;
+            else if (state.eventSent && !eventAlreadySent)
+            {
+                PlayerPrefs.SetInt(successKey, 1);
+                PlayerPrefs.Save();
+            }
         }
 
-        return sent;
+        bool eventSentNow;
+        bool done = ProcessPurchasePendingState(state, out eventSentNow);
+
+        if (done)
+            store.items.Remove(state);
+
+        SavePurchasePendingStore(store);
+        return eventSentNow;
     }
 
     private static bool TrackPurchaseTerminal(
@@ -290,21 +319,126 @@ public static partial class AppMetricaBootstrap
         return AnalyticsValues.PriceSourceUnavailable;
     }
 
-    private static bool ReportPurchaseRevenue(
+    private static PurchasePendingState CreatePurchasePendingState(
+        string keyHash,
         string productId,
-        string purchaseId,
         int priceMinor,
         string currency,
         int quantity,
+        bool sandbox,
         string priceSource)
     {
+        string normalizedCurrency = null;
+        bool hasPrice = priceMinor > 0 &&
+            PurchaseAnalyticsLogic.TryNormalizeCurrency(
+                currency,
+                out normalizedCurrency);
+
+        return new PurchasePendingState
+        {
+            keyHash = keyHash,
+            productId = productId,
+            priceMinor = hasPrice ? priceMinor : 0,
+            currency = hasPrice ? normalizedCurrency : null,
+            quantity = quantity,
+            sandbox = sandbox,
+            priceSource = NormalizePriceSource(priceSource),
+            eventSent = false,
+            revenuePending = hasPrice && !sandbox
+        };
+    }
+
+    /// <summary>
+    /// Выполняет только незавершённые части одной покупки. Выдача товара
+    /// здесь не участвует: ею управляет отдельный журнал ShopManager.
+    /// </summary>
+    private static bool ProcessPurchasePendingState(
+        PurchasePendingState state,
+        out bool eventSentNow)
+    {
+        eventSentNow = false;
+
+        if (state == null)
+            return true;
+
+        if (!state.eventSent)
+        {
+            if (SendPurchaseSucceededEvent(state))
+            {
+                state.eventSent = true;
+                eventSentNow = true;
+                PlayerPrefs.SetInt(
+                    PurchaseSuccessKeyPrefix + state.keyHash,
+                    1);
+                PlayerPrefs.Save();
+            }
+        }
+
+        if (state.revenuePending)
+        {
+            if (TrySendPurchaseRevenue(state))
+                state.revenuePending = false;
+        }
+
+        return state.eventSent && !state.revenuePending;
+    }
+
+    private static bool SendPurchaseSucceededEvent(
+        PurchasePendingState state)
+    {
+        AnalyticsPayload payload = new AnalyticsPayload()
+            .AddString(
+                AnalyticsParams.ProductId,
+                state.productId)
+            .AddString(
+                AnalyticsParams.PurchaseStatus,
+                AnalyticsValues.PurchaseStatusSucceeded)
+            .AddString(
+                AnalyticsParams.PaymentProvider,
+                AnalyticsValues.PaymentProviderRuStorePay)
+            .AddInt(AnalyticsParams.Quantity, state.quantity)
+            .AddBool(AnalyticsParams.Sandbox, state.sandbox);
+
+        AddPriceFields(
+            payload,
+            state.priceMinor,
+            state.currency,
+            state.priceSource);
+
+        return SendGameEvent(
+            AnalyticsEvents.PurchaseSucceeded,
+            payload);
+    }
+
+    private static bool TrySendPurchaseRevenue(
+        PurchasePendingState state)
+    {
+        if (state == null)
+            return false;
+
+        if (state.sandbox ||
+            state.priceMinor <= 0 ||
+            string.IsNullOrEmpty(state.currency))
+        {
+            return true;
+        }
+
         if (!CanSendAnalytics(requireAdsConsent: false))
             return false;
+
+        string currency = null;
+
+        if (!PurchaseAnalyticsLogic.TryNormalizeCurrency(
+                state.currency,
+                out currency))
+        {
+            return false;
+        }
 
         long priceMicros;
 
         if (!PurchaseAnalyticsLogic.TryPriceMinorToMicros(
-                priceMinor,
+                state.priceMinor,
                 currency,
                 out priceMicros))
         {
@@ -313,11 +447,13 @@ public static partial class AppMetricaBootstrap
 
         try
         {
+            string priceSource = NormalizePriceSource(state.priceSource);
+
+            /*
+             * Revenue.Payload не содержит purchase_id: только источник
+             * цены, признак sandbox=false, провайдер и количество.
+             */
             string revenuePayload = new AnalyticsPayload()
-                .AddString(
-                    AnalyticsParams.PurchaseId,
-                    purchaseId,
-                    200)
                 .AddString(
                     AnalyticsParams.PriceSource,
                     priceSource)
@@ -325,31 +461,31 @@ public static partial class AppMetricaBootstrap
                 .AddString(
                     AnalyticsParams.PaymentProvider,
                     AnalyticsValues.PaymentProviderRuStorePay)
-                .AddInt(AnalyticsParams.Quantity, quantity)
+                .AddInt(AnalyticsParams.Quantity, state.quantity)
                 .ToJson();
 
             Revenue revenue = new Revenue(priceMicros, currency)
             {
-                ProductID = productId,
-                Quantity = quantity,
+                ProductID = state.productId,
+                Quantity = state.quantity,
                 Payload = revenuePayload
             };
 
-#if UNITY_ANDROID && !UNITY_EDITOR
-            AppMetrica.ReportRevenue(revenue);
-#endif
-
-            TrackedRevenueCount++;
-            NotifyRevenueObserver(
-                productId,
-                purchaseId,
+            string diagnostic = BuildRevenueDiagnostic(
+                revenue,
+                state.productId,
                 priceMicros,
                 currency,
-                quantity,
+                state.quantity,
                 priceSource);
 
+            ReportRevenueToSdk(revenue, diagnostic);
+
+            TrackedRevenueCount++;
+            NotifyRevenueObserver(diagnostic);
+
             DebugLog(
-                "[Analytics] revenue " + productId + " " +
+                "[Analytics] revenue " + state.productId + " " +
                 priceMicros + " micros " + currency);
             return true;
         }
@@ -362,31 +498,54 @@ public static partial class AppMetricaBootstrap
         }
     }
 
-    private static void NotifyRevenueObserver(
+    private static void ReportRevenueToSdk(
+        Revenue revenue,
+        string diagnostic)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        AppMetrica.ReportRevenue(revenue);
+#elif UNITY_EDITOR || DEVELOPMENT_BUILD
+        /*
+         * В Editor/Development-тестах вызов SDK подменяется швом:
+         * делегат получает диагностические данные и может бросить
+         * исключение, как это сделал бы SDK. null — успешная заглушка.
+         */
+        Action<string> sender = TestReportRevenueSender;
+
+        if (sender != null)
+            sender(diagnostic);
+#endif
+    }
+
+    private static string BuildRevenueDiagnostic(
+        Revenue revenue,
         string productId,
-        string purchaseId,
         long priceMicros,
         string currency,
         int quantity,
         string priceSource)
+    {
+        return new AnalyticsPayload()
+            .AddString("product_id", productId)
+            .AddLong("price_micros", priceMicros)
+            .AddString("currency", currency)
+            .AddInt("quantity", quantity)
+            .AddString("price_source", priceSource)
+            .AddString(
+                "payload",
+                revenue != null ? revenue.Payload : null)
+            .ToJson();
+    }
+
+    private static void NotifyRevenueObserver(string diagnosticJson)
     {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         try
         {
             Action<string> observer = TestRevenueObserver;
 
-            if (observer == null)
-                return;
-
-            AnalyticsPayload diagnostic = new AnalyticsPayload()
-                .AddString("product_id", productId)
-                .AddString("purchase_id", purchaseId, 200)
-                .AddLong("price_micros", priceMicros)
-                .AddString("currency", currency)
-                .AddInt("quantity", quantity)
-                .AddString("price_source", priceSource);
-
-            observer(diagnostic.ToJson());
+            if (observer != null)
+                observer(diagnosticJson);
         }
         catch (Exception exception)
         {
@@ -395,5 +554,167 @@ public static partial class AppMetricaBootstrap
                 exception.GetType().Name);
         }
 #endif
+    }
+
+    private static PurchasePendingStore LoadPurchasePendingStore()
+    {
+        PurchasePendingStore store = null;
+        string json = PlayerPrefs.GetString(
+            PurchasePendingStoreKey,
+            string.Empty);
+
+        if (!string.IsNullOrEmpty(json))
+        {
+            try
+            {
+                store = JsonUtility.FromJson<PurchasePendingStore>(json);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(
+                    "[Analytics] Pending purchase store is corrupted: " +
+                    exception.GetType().Name);
+            }
+        }
+
+        if (store == null || store.items == null)
+            store = new PurchasePendingStore();
+
+        for (int i = store.items.Count - 1; i >= 0; i--)
+        {
+            PurchasePendingState item = store.items[i];
+            bool valid =
+                item != null &&
+                !string.IsNullOrEmpty(item.keyHash) &&
+                item.keyHash.Length == 32 &&
+                PurchaseAnalyticsLogic.IsKnownProductId(item.productId) &&
+                item.quantity >= 1 &&
+                item.priceMinor >= 0;
+
+            if (valid && item.priceMinor > 0)
+            {
+                string normalized = null;
+                valid = PurchaseAnalyticsLogic.TryNormalizeCurrency(
+                    item.currency,
+                    out normalized);
+                if (valid)
+                    item.currency = normalized;
+            }
+
+            if (valid && item.sandbox && item.revenuePending)
+                valid = false;
+
+            if (valid)
+                item.priceSource =
+                    NormalizePriceSource(item.priceSource);
+
+            if (!valid)
+                store.items.RemoveAt(i);
+        }
+
+        return store;
+    }
+
+    private static void SavePurchasePendingStore(
+        PurchasePendingStore store)
+    {
+        try
+        {
+            if (store == null ||
+                store.items == null ||
+                store.items.Count == 0)
+            {
+                PlayerPrefs.DeleteKey(PurchasePendingStoreKey);
+            }
+            else
+            {
+                PlayerPrefs.SetString(
+                    PurchasePendingStoreKey,
+                    JsonUtility.ToJson(store));
+            }
+
+            PlayerPrefs.Save();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Failed to persist pending purchase state: " +
+                exception.GetType().Name);
+        }
+    }
+
+    private static PurchasePendingState FindPurchasePending(
+        PurchasePendingStore store,
+        string keyHash)
+    {
+        if (store == null ||
+            store.items == null ||
+            string.IsNullOrEmpty(keyHash))
+        {
+            return null;
+        }
+
+        for (int i = 0; i < store.items.Count; i++)
+        {
+            if (store.items[i] != null &&
+                store.items[i].keyHash == keyHash)
+            {
+                return store.items[i];
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Безопасные повторные попытки только для незавершённых частей
+    /// подтверждённых покупок. Вызывается на явных триггерах жизненного
+    /// цикла; не содержит таймеров, потоков и бесконечных циклов.
+    /// </summary>
+    private static void RetryPendingPurchaseAnalytics()
+    {
+        if (isFlushingPurchasePending ||
+            !CanSendAnalytics(requireAdsConsent: false))
+        {
+            return;
+        }
+
+        isFlushingPurchasePending = true;
+
+        try
+        {
+            PurchasePendingStore store = LoadPurchasePendingStore();
+
+            for (int i = store.items.Count - 1; i >= 0; i--)
+            {
+                if (!CanSendAnalytics(requireAdsConsent: false))
+                    break;
+
+                PurchasePendingState state = store.items[i];
+                bool done = ProcessPurchasePendingState(
+                    state,
+                    out _);
+
+                if (done)
+                    store.items.RemoveAt(i);
+
+                SavePurchasePendingStore(store);
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Pending purchase retry failed: " +
+                exception.GetType().Name);
+        }
+        finally
+        {
+            isFlushingPurchasePending = false;
+        }
+    }
+
+    private static void ResetCommerceAnalyticsState()
+    {
+        isFlushingPurchasePending = false;
     }
 }

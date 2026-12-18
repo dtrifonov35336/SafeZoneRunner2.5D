@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 
 /// <summary>
 /// Чистая логика аналитики RuStore Pay: товары, валюты, минорные единицы
@@ -179,20 +177,6 @@ public static class PurchaseAnalyticsLogic
     /// </summary>
     public static string StablePurchaseKey(string purchaseId)
     {
-        if (string.IsNullOrEmpty(purchaseId))
-            return "empty";
-
-        using (SHA256 sha = SHA256.Create())
-        {
-            byte[] bytes = sha.ComputeHash(
-                Encoding.UTF8.GetBytes(purchaseId));
-
-            StringBuilder builder = new StringBuilder(32);
-
-            for (int i = 0; i < 16 && i < bytes.Length; i++)
-                builder.Append(bytes[i].ToString("x2"));
-
-            return builder.ToString();
-        }
+        return AnalyticsDedupe.StableKey(purchaseId);
     }
 }

@@ -1,7 +1,9 @@
 # Аналитика AppMetrica в Safe Zone Runner
 
 Документ описывает фактическую реализацию в ветке `main` после задачи по
-внедрению AppMetrica Analytics. Все пути указаны относительно корня проекта.
+внедрению AppMetrica Analytics и точечных исправлений по её аудиту
+(минимизация `purchaseId`, повторная отправка Revenue/Ad Revenue, семантика
+`SendRawEvent`). Все пути указаны относительно корня проекта.
 
 ## 0. Кратко об архитектуре
 
@@ -18,8 +20,8 @@
 |---|---|
 | `AppMetricaBootstrap.cs` | активация, согласия, `ReportEvent`, ручной жизненный цикл штатных сессий, диагностические счётчики |
 | `AppMetricaBootstrap.GameEvents.cs` | типизированные игровые события, достижения, обучение, ежедневная награда |
-| `AppMetricaBootstrap.Commerce.cs` | покупки RuStore, `purchase_*`, `ReportRevenue`, журнал идемпотентности |
-| `AppMetricaBootstrap.Ads.cs` | рекламные события Yandex, `rewarded_ad_impression`, `ReportAdRevenue` |
+| `AppMetricaBootstrap.Commerce.cs` | покупки RuStore, `purchase_*`, `ReportRevenue`, раздельные состояния события/Revenue и отложенная повторная отправка |
+| `AppMetricaBootstrap.Ads.cs` | рекламные события Yandex, `rewarded_ad_impression`, `ReportAdRevenue`, дедупликация impression и повторная отправка |
 | `AppMetricaSessionController.cs` | Android-контроллер `OnApplicationPause`/`OnApplicationQuit` для штатных сессий |
 | `RunAnalyticsTracker.cs` | runtime-обёртка забега; читает HUD/RunManager и вызывает `SendGameEvent` |
 
@@ -30,6 +32,7 @@ AppMetrica или сцен:
 - `AnalyticsPayload.cs` — безопасный JSON-построитель (строки, целые, long, decimal, bool, whitelist-выборы);
 - `AdRevenueParser.cs` — разбор `ImpressionData.rawData` Yandex Mobile Ads 8.3.0;
 - `PurchaseAnalyticsLogic.cs` — список товаров, валюты, минорные единицы, SHA-256 ключ журнала;
+- `AnalyticsDedupe.cs` — общий стабильный SHA-256-ключ (16 байт, 32 hex) для локальной дедупликации без исходных идентификаторов;
 - `RunAnalyticsState.cs` — состояние одного забега, агрегирование ресурсов, одноразовый `run_finished`.
 
 Ограничения построителя: snake_case-ключи до 40 символов, не более 24
@@ -74,6 +77,36 @@ RuStore отправляется вручную через `ReportRevenue` с с
 Покупки, выдача товаров и игровые механики не зависят от согласий: при отказе
 просто не отправляются события.
 
+### Семантика `SendRawEvent()` и локальной модели доставки
+
+`SendRawEvent(eventName, jsonValue, requireAdsConsent)` (и обёртки
+`SendPayloadEvent`, `SendGameEvent`, `TrackEvent`) возвращает:
+
+- **`true`** — вызов SDK `AppMetrica.ReportEvent` завершился без синхронного
+  исключения, и событие передано SDK. Это **не** подтверждение приёма сервером
+  AppMetrica: SDK не предоставляет синхронного server acknowledgement.
+- **`false`** — событие заблокировано согласием, SDK ещё не активирован,
+  имя события некорректно, payload не удалось сериализовать либо вызов SDK
+  (или тестовый шов в Editor) выбросил исключение.
+
+Исключения `ReportEvent` перехватываются внутри `SendRawEvent` и не выходят
+в игровые скрипты; после неуспешного вызова диагностический счётчик
+`TrackedEventCount` и наблюдатель не вызываются. Если наблюдатель сам
+выбросил исключение, это не меняет уже успешный результат вызова SDK.
+`TrackEvent` остаётся void-обёрткой, поэтому игровые вызовы не зависят от
+возвращаемого значения.
+
+`TrackedEventCount`, `TrackedRevenueCount`, `TrackedAdRevenueCount` — это
+локальные счётчики вызовов SDK, завершившихся без синхронного исключения,
+а не числа событий, принятых сервером. Для Revenue и Ad Revenue используется
+такая же локальная модель повторных попыток: состояние «передано SDK»
+фиксируется только после успешного возврата вызова, а при исключении
+минимальная запись остаётся для следующей попытки. Бесконечных циклов нет:
+повторы происходят только по явным триггерам жизненного цикла (активация,
+возврат согласия, foreground) и при повторном callback; таймеров и фоновых
+потоков нет. Гарантировать серверную доставку при обрыве связи или падении
+процесса SDK не может; подробности — в разделах 3 и 4.
+
 ## 1. Все реализованные события
 
 Типы параметров: `string`, `int`/`long`, `number` (JSON-число), `bool`.
@@ -96,7 +129,7 @@ RuStore отправляется вручную через `ReportRevenue` с с
 | `daily_reward_claimed` | Получение ежедневной награды | `reward_type` (`coins`), `reward_amount`, `streak_day` (1..7), legacy: `day`, `coins` | `DailyLoginUI3D.TryClaimReward()` | После фактического начисления и сохранения; только клик получения, не открытие окна; аналитика |
 | `shop_opened` | Открытие магазина | нет | `ShopManager.Start()` | Аналитика |
 | `purchase_started` | Попытка оплаты RuStore Pay | `product_id`, `price` (основные единицы), `currency`, `quantity`, `purchase_status` (`started`), `payment_provider` (`rustore_pay`), `price_source` (`catalog`) | `ShopManager.OnBuy()` перед вызовом `RuStorePayClient.Purchase` | Только после проверки доступности, каталога и блокировки повторного входа; аналитика |
-| `purchase_succeeded` | Подтверждённая RuStore покупка товара | `product_id`, `purchase_id`, `price`, `currency`, `quantity`, `purchase_status` (`succeeded`), `payment_provider`, `sandbox`, `price_source` (`purchase`/`catalog`); сумма может отсутствовать, если её нет | `ShopManager.ResolvePurchaseAnalyticsAndAcknowledge()` и `ShopManager.RestorePendingPurchases()` → `AppMetricaBootstrap.TrackPurchaseSucceeded()` | Только после успешного callback `Purchase`, проверки товара и `purchaseId`; дедупликация по `purchaseId`; не при ошибке/отмене/повторе |
+| `purchase_succeeded` | Подтверждённая RuStore покупка товара | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`succeeded`), `payment_provider`, `sandbox`, `price_source` (`purchase`/`catalog`); сумма может отсутствовать, если её нет; `purchase_id` **не передаётся** | `ShopManager.ResolvePurchaseAnalyticsAndAcknowledge()` и `ShopManager.RestorePendingPurchases()` → `AppMetricaBootstrap.TrackPurchaseSucceeded()` | Только после успешного callback `Purchase`, проверки товара и `purchaseId`; локальная дедупликация по SHA-256-хешу `purchaseId`; повторный callback не отправляет событие повторно; не при ошибке/отмене |
 | `purchase_failed` | Ошибка оплаты или некорректный результат | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`failed`), `payment_provider`, `error_type`, `price_source` (`catalog`); `product_id=unknown` для неизвестного товара | `ShopManager.OnBuy()` (`onFailure`, исключение, пустой результат, несовпадение товара/id) | Аналитика; только факт ошибки; Revenue не вызывается |
 | `purchase_cancelled` | Отмена оплаты пользователем | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`cancelled`), `payment_provider`, `error_type` (`cancelled`), `price_source` (`catalog`) | `ShopManager.OnBuy()` в `onFailure` для `ProductPurchaseCancelled` | Аналитика; Revenue не вызывается |
 | `rewarded_ad_requested` | Начало запроса загрузки rewarded-объявления | `ad_network` (`yandex`), `ad_format` (`rewarded`), `placement` (`preload`) | `RewardedAdsManager3D.LoadRewardedAd()` перед `LoadAd` | Только при согласиях на аналитику и рекламу; реальный запрос загрузки |
@@ -104,7 +137,7 @@ RuStore отправляется вручную через `ReportRevenue` с с
 | `rewarded_ad_show_requested` | Начало показа (вызов `Show()`) | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.ShowRewardedAd()` | После проверок согласия/готовности и до `Show()`; оба согласия |
 | `rewarded_ad_shown` | SDK сообщил, что реклама показана | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdShown()` | Только по `OnAdShown`; оба согласия |
 | `rewarded_ad_clicked` | Клик по рекламе | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdClicked()` | Только по `OnAdClicked`; оба согласия |
-| `rewarded_ad_impression` | Фактический impression | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdImpression()` → `AppMetricaBootstrap.TrackRewardedAdImpression()` | Один раз на попытку показа (ключ попытки); оба согласия |
+| `rewarded_ad_impression` | Фактический impression | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdImpression()` → `AppMetricaBootstrap.TrackRewardedAdImpression()` | Один раз на уникальную попытку показа (GUID показа + номер + placement); повторный callback того же impression событие не дублирует; оба согласия |
 | `rewarded_ad_completed` | Reward callback SDK | `ad_network`, `ad_format`, `placement`, `reward_type`, `reward_amount` | `RewardedAdsManager3D.HandleRewarded()` | Только по `OnRewarded`, если награда разрешена; повторный callback игнорируется; оба согласия |
 | `rewarded_ad_dismissed` | Окно рекламы закрыто | `ad_network`, `ad_format`, `placement`, `rewarded` (bool), при `rewarded=true` — `reward_type`, `reward_amount` | `RewardedAdsManager3D.HandleAdDismissed()` | По `OnAdDismissed`; оба согласия |
 | `rewarded_ad_failed` | Ошибка загрузки/показа/таймаут | `ad_network`, `ad_format`, `placement`, `stage`, `error_type`; `error_code` не передаётся (SDK не даёт код) | `RewardedAdsManager3D`: таймаут, `HandleAdFailedToLoad`, `HandleAdFailedToShow`, исключение `Show()`, `manager_missing` из `ReviveManager.OnReviveAd()` | Только реальные ошибки; обычное закрытие без reward — это `rewarded_ad_dismissed`, а не failed; оба согласия |
@@ -306,7 +339,8 @@ RuStore отправляется вручную через `ReportRevenue` с с
    Если и каталожной цены нет, событие уходит без `price`/`currency`, а
    Revenue не отправляется.
 6. `UpdateAcknowledgement` вызывается только после попытки отправить
-   аналитику. Если приложение оборвётся раньше, покупка останется
+   аналитику (вызов не бросает исключений; при сбое SDK pending-запись
+   сохраняется для повтора). Если приложение оборвётся раньше, покупка останется
    `PENDING`/неподтверждённой и будет обработана
    `RestorePendingPurchases()` при следующем запуске.
 7. `RestorePendingPurchases()` разбирает только `ProductPurchase` со
@@ -316,7 +350,8 @@ RuStore отправляется вручную через `ReportRevenue` с с
    `ProductPurchase.price.value`/`currency.value`, затем подтверждает выдачу.
    Уже обработанная (ACKNOWLEDGED) покупка в восстановление не попадает.
    Если товар был выдан ранее, но аналитика не отправлена, восстановление
-   всё равно пытается отправить успех — журнал `purchaseId` защищает от дубля.
+   всё равно пытается отправить успех — SHA-256-журнал и pending-состояние
+   защищают от дубля.
 
 ### 3.2. Revenue API
 
@@ -343,7 +378,7 @@ AppMetrica.ReportRevenue(revenue);
 | `currency` | ISO 4217 из `ProductPurchase.currency.value` (или каталога при fallback), нормализуется в верхний регистр |
 | `ProductID` | `result.productId.value` / `ProductPurchase.productId.value` |
 | `Quantity` | подтверждённое количество, по умолчанию 1 |
-| `Payload` | валидный JSON: `purchase_id`, `price_source`, `sandbox`, `payment_provider`, `quantity` |
+| `Payload` | валидный JSON: `price_source`, `sandbox`, `payment_provider`, `quantity`; `purchase_id` отсутствует |
 | `ReceiptValue` | не заполняется: `Revenue.Receipt` предназначен для Google Play/App Store; у RuStore другой формат. |
 
 Правила:
@@ -355,13 +390,14 @@ AppMetrica.ReportRevenue(revenue);
   `ProductPurchaseResult.sandbox`) → `purchase_succeeded` отправляется, но
   `Revenue` **не** отправляется, чтобы тестовые платежи не увеличивали
   реальную выручку. В документации это важно для тестовых аккаунтов RuStore.
-- Идемпотентность: `AppMetricaBootstrap` хранит в `PlayerPrefs` только
-  `SafeZone_AnalyticsPurchaseSuccess_<sha256(purchaseId)> = 1`. Сырой
-  `purchaseId` в журнале не хранится. Ключ ставится до отправки: возможна
-  потеря единичного события при аварийном завершении процесса, но не
-  дублирование. Повторный callback, restore, повторный запуск приложения,
-  `SetConsent`/переактивация статики не создают второе событие и второй
-  Revenue. Все ошибки SDK обёрнуты в try/catch и не влияют на выдачу товара.
+- Идемпотентность и повторные попытки: `purchase_succeeded` и `Revenue`
+  имеют раздельные состояния; журнал хранит только SHA-256-хеш. Исходный
+  `purchaseId` не попадает ни в событие, ни в `Revenue.Payload`, ни в
+  pending-запись, ни в диагностический observer. Подробная схема — в 3.4.
+  Повторный callback, restore, повторный запуск приложения,
+  `SetConsent`/переактивация статики не создают второе событие и не выдают
+  товар повторно; уже успешно переданный SDK Revenue не отправляется второй
+  раз. Все ошибки SDK обёрнуты в try/catch и не влияют на выдачу товара.
 - Ограничения: сумма и валюта доступны только после `GetPurchase`/`GetPurchases`;
   при недоступности API используется каталожная цена с оговоркой
   `price_source=catalog`. Если приложение закрыто до получения `GetPurchase`,
@@ -381,10 +417,86 @@ AppMetrica.ReportRevenue(revenue);
   `price_source=catalog`.
 - `quantity` — число, `purchase_status` — `started`/`succeeded`/`failed`/`cancelled`,
   `payment_provider=rustore_pay`, `sandbox` — только в `purchase_succeeded`
-  (достоверный признак из SDK), `purchase_id` — только в `purchase_succeeded`
-  (непередаваемые банковские данные, это идентификатор операции RuStore),
-  `error_type` — в `purchase_failed`/`purchase_cancelled` (без текста ошибки).
+  (достоверный признак из SDK), `error_type` — в `purchase_failed`/
+  `purchase_cancelled` (без текста ошибки). **`purchase_id` в аналитику не
+  передаётся.** Исходный `purchaseId` остаётся только во внутренней логике
+  `ShopManager`: ключ журнала выдачи `SafeZoneRunner_RuStore_Granted_<purchaseId>`,
+  `GetPurchase`, `UpdateAcknowledgement`. Аналитический ledger использует
+  `PurchaseAnalyticsLogic.StablePurchaseKey` = `AnalyticsDedupe.StableKey`
+  (первые 16 байт SHA-256, 32 hex); он необратим и не является идентификатором
+  покупки в отчётах.
 - e-mail, телефон, банковская карта, `amountLabel` и сырой JSON SDK не передаются.
+
+### 3.4. Раздельные состояния выдачи, события и Revenue; повторные попытки
+
+Три разные сущности намеренно не смешиваются:
+
+1. **Выдача товара** — `ShopManager.GrantPurchaseOnce` и журнал
+   `SafeZoneRunner_RuStore_Granted_<исходный purchaseId>`. Он существовал
+   раньше и не изменён: повторный callback RuStore не начисляет товар второй
+   раз.
+2. **Событие `purchase_succeeded`** — журнал
+   `SafeZone_AnalyticsPurchaseSuccess_<hash> = 1` ставится только после
+   успешного возврата `SendRawEvent` (SDK принял вызов без синхронного
+   исключения). Повторный callback это событие не отправляет.
+3. **Revenue** — для каждой подтверждённой покупки отдельно хранится
+   `revenuePending`. Успех `ReportRevenue` фиксируется только после возврата
+   SDK без исключения; ошибка не блокирует будущую попытку и не влияет на
+   выдачу товара или на уже отправленное событие.
+
+Минимальная pending-запись хранится одной строкой JSON в
+`PlayerPrefs["SafeZone_AnalyticsPurchasePending"]` (список незавершённых
+покупок). Поля записи: `keyHash` (32 hex), `productId`, `priceMinor`,
+`currency`, `quantity`, `sandbox`, `priceSource`, `eventSent`,
+`revenuePending`. Исходного `purchaseId`, e-mail, платёжных реквизитов и
+`ReceiptValue` в ней нет. Для отложенной отправки этого минимума достаточно,
+чтобы повторить вызов с теми же подтверждёнными ценой/валютой/товаром.
+Запись создаётся и сохраняется **до** первого вызова SDK, поэтому при
+прерывании процесса незавершённая часть остаётся для восстановления.
+
+Последовательность `TrackPurchaseSucceeded`:
+
+1. Валидация подтверждённой покупки и `CanSendAnalytics(false)`. При отказе
+   в согласии или неготовом SDK метод возвращает `false`, не создавая pending
+   и не «съедая» идентификатор.
+2. По `purchaseId` вычисляется SHA-256-хеш (`StablePurchaseKey`); исходный ID
+   дальше не используется для событий/хранилища.
+3. Если pending-записи нет и `SafeZone_AnalyticsPurchaseSuccess_<hash> = 1`,
+   это завершённая покупка: возврат `false`, никаких вызовов SDK.
+4. Иначе создаётся/загружается запись. Незавершённое событие отправляется
+   (и только после успеха ставится ledger-ключ), затем независимо
+   отправляется Revenue, если он ещё ожидается. Возвращаемое значение —
+   `true` только если `purchase_succeeded` был передан SDK в этом вызове;
+   повторный callback вернёт `false`, но может завершить pending Revenue.
+5. Если после шагов `eventSent == true` и `revenuePending == false`, запись
+   удаляется; ledger-ключ события остаётся. Иначе запись сохраняется.
+
+Повторная попытка запускается только:
+
+- при следующем вызове `TrackPurchaseSucceeded` с тем же `purchaseId`;
+- при активации/возврате согласия/`HandleApplicationPause(false)` —
+  `RetryPendingRevenueAfterLifecycleChange()` → `RetryPendingPurchaseAnalytics()`.
+
+Это конечное число попыток на явный триггер; таймеров, `while`-циклов
+ожидания, фоновых потоков и `Thread.Sleep` нет. Вызовы SDK синхронны.
+`ReportRevenue` повторяется **только** по сохранённой записи подтверждённой
+покупки: новая покупка не инициируется, каталожная цена не пересчитывается,
+`price_source=catalog` сохраняется как был. Sandbox (`sandbox=true`),
+покупка без цены/валюты или неподтверждённая покупка не создают
+`revenuePending`; Revenue для них не вызывается. После отзыва согласия
+pending-запись остаётся на диске, но ни один триггер не вызовет SDK
+(`CanSendAnalytics(false)` = false); после возврата согласия та же запись
+может быть отправлена.
+
+**Ограничение модели:** AppMetrica SDK не возвращает подтверждение приёма
+Revenue сервером. «Успех» здесь означает только, что синхронный вызов
+`AppMetrica.ReportRevenue` завершился без исключения и данные переданы SDK.
+Если SDK принял вызов, но затем бросил исключение (либо процесс упал между
+вызовом и сохранением состояния), локальная модель может повторить вызов —
+это at-least-once поведение для исключительных ситуаций, а не гарантия
+ровно одного серверного события. При штатной работе успешная отправка
+фиксируется и повторно не выполняется. Гарантировать доставку на сервер
+при отсутствии сети SDK не может.
 
 ## 4. Yandex Mobile Ads и Ad Revenue
 
@@ -404,7 +516,7 @@ Rewarded-менеджер (`Assets/Scripts/3D/UI/RewardedAdsManager3D.cs`) ис�
 | Пользователь инициировал показ / начинаем `Show()` | `rewarded_ad_show_requested` | `ShowRewardedAd()` перед `Show()`; фактический `placement` |
 | SDK сообщил о показе | `rewarded_ad_shown` | `HandleAdShown()` |
 | Клик | `rewarded_ad_clicked` | `HandleAdClicked()` |
-| Impression | `rewarded_ad_impression` + Ad Revenue | `HandleAdImpression()` → `TrackRewardedAdImpression()`; один раз на попытку |
+| Impression | `rewarded_ad_impression` + Ad Revenue | `HandleAdImpression()` → `TrackRewardedAdImpression()`; один раз на уникальную попытку показа |
 | Reward callback SDK | `rewarded_ad_completed` | `HandleRewarded()` (только если награда разрешена и ещё не получена) |
 | Закрытие окна | `rewarded_ad_dismissed` | `HandleAdDismissed()`; `rewarded` = была ли подтверждена награда |
 | Ошибка загрузки | `rewarded_ad_failed` (`stage=load`, `error_type=load_failed`) | `HandleAdFailedToLoad()` |
@@ -477,16 +589,59 @@ Yandex Mobile Ads 8.3.0:
   `AdRevenueValue`, `Currency`, `AdNetwork`, `AdPlacementId`/`AdPlacementName`
   (`placement`), `AdType=AdType.Rewarded`, `AdUnitId`, `AdUnitName=rewarded`,
   `Precision`, `Payload` (`placement`, `ad_format`, `source=yandex_ilrd`).
-- Идемпотентность: ключ impression = номер попытки показа (`showAttemptId`,
-  увеличивается только перед реальным `Show()`) + `placement`. Повторный
-  `OnAdImpression` в той же попытке не создаёт ни второй `rewarded_ad_impression`,
-  ни второй Ad Revenue. Новая попытка показа имеет новый ключ и может дать
-  новую выручку. Ключи хранятся только в памяти: SDK не повторяет impression
-  после перезапуска; на диске выручка не буферизуется приложением.
+- Идемпотентность: `RewardedAdsManager3D.ShowRewardedAd()` перед реальным
+  `Show()` увеличивает `showAttemptId` и генерирует новый `showAttemptToken`
+  (GUID). `HandleAdImpression` передаёт ключ
+  `showAttemptId + ":" + showAttemptToken + ":" + placement`; при прямом
+  вызове без `Show()` токен создаётся лениво один раз. GUID делает ключ
+  уникальным между запусками приложения, поэтому старый impression не
+  блокирует новую рекламу после перезапуска. Внутри запуска повторный
+  `OnAdImpression` с тем же ключом не создаёт ни второй
+  `rewarded_ad_impression`, ни второй Ad Revenue. Новая попытка с новым
+  ключом может дать новую выручку.
+- `AnalyticsDedupe.StableKey(attemptKey)` даёт SHA-256-хеш (16 байт, 32 hex)
+  для диска. Успешно завершённые impression запоминаются только хешами в
+  `PlayerPrefs["SafeZone_AnalyticsAdImpressionsSent"]` (ограниченный список
+  последних 128). Сам ключ попытки, `rawData`, `revenueUSD` и полный ILRD
+  на диск не сохраняются.
+- Незавершённые impression/Ad Revenue хранятся в
+  `PlayerPrefs["SafeZone_AnalyticsAdRevenuePending"]` как минимальные
+  нормализованные записи: `keyHash`, `placement`, `adUnitId`, `network`,
+  `currency`, `revenueText`, `precision`, `eventSent`, `revenuePending`.
+  `revenueText` — исходная положительная десятичная сумма конкретного
+  impression; `revenueUSD` в неё не подставляется. Запись создаётся до
+  первого вызова SDK. `rewarded_ad_impression` и Ad Revenue имеют раздельные
+  флаги: исключение при отправке события не мешает попытке Ad Revenue
+  (если доход валиден), а исключение `ReportAdRevenue` оставляет
+  `revenuePending=true`.
+- Повторный callback того же impression использует **сохранённую** запись, а
+  не новые `rawData`: сумма, валюта, сеть, placement и precision остаются
+  исходными. `rewarded_ad_impression` повторно не отправляется, если уже был
+  принят SDK; Ad Revenue отправляется только если `revenuePending=true`.
+  Запись удаляется, а её хеш добавляется в список завершённых только когда
+  событие передано SDK и Revenue больше не ожидается (или доход изначально
+  невалиден/нулевой — тогда Ad Revenue не создаётся вовсе).
+- Повторные попытки Ad Revenue запускаются только: при повторном callback
+  того же impression, при активации/возврате согласия/`HandleApplicationPause(false)`
+  (`RetryPendingAdRevenue`) и при следующем показе. Таймеров, фоновых
+  потоков и бесконечных циклов нет; каждая попытка — один синхронный вызов
+  SDK. Нулевой, отрицательный, отсутствующий или некорректный `revenue`,
+  отсутствующая/невалидная валюта не создают Ad Revenue; eCPM не
+  используется. `revenueUSD` не используется для расчёта.
 - Требуются одновременно согласия на аналитику и рекламу. При отзыве любого
-  из них callback impression не отправляет ни событие, ни Ad Revenue; ключ
-  при этом не резервируется, поэтому новый реальный callback после
-  восстановления согласий обрабатывается.
+  из них pending-запись сохраняется, но ни impression, ни Ad Revenue, ни
+  повторная попытка не отправляются. После возврата обоих согласий та же
+  сохранённая запись может быть отправлена; новый реальный callback после
+  восстановления согласий обрабатывается по обычным правилам.
+- **Ограничение модели:** AppMetrica не подтверждает серверный приём
+  Ad Revenue. Успех — это возврат `ReportAdRevenue` без синхронного
+  исключения (данные переданы SDK). При исключении возможна локальная
+  повторная попытка с теми же исходными данными; если SDK принял вызов, но
+  затем бросил исключение, либо процесс упал до сохранения флага, возможен
+  повтор (at-least-once для исключительной ситуации), а не гарантия ровно
+  одного серверного события. Полный список завершённых impression ограничен
+  128 хешами: очень старый повторный callback после многих новых показов
+  может не быть распознан; это ограничение локальной памяти, а не сети.
 
 ### 4.3. Почему Ad Revenue отправляется вручную и почему нет дублей
 
@@ -536,8 +691,8 @@ RevenueAutoTrackingEnabled = false
   после отзыва согласия могли бы накапливаться и уйти после повторного согласия.
 - `RevenueAutoTrackingEnabled` — авто-трекинг **in-app purchase** (не Ad
   Revenue). Он не понимает RuStore-подтверждения и не имеет нашей
-  идемпотентности по `purchaseId`/sandbox, поэтому выручка отправляется
-  вручную через `ReportRevenue` ровно один раз.
+  идемпотентности по SHA-256-журналу/sandbox, поэтому выручка отправляется
+  вручную через `ReportRevenue` с локальным журналом/повторами (см. 3.4).
 - `AppOpenTrackingEnabled` не нужен: deeplink-кампании в этой задаче не
   задействованы. `game_started` и штатные сессии дают запуски.
 
@@ -609,12 +764,15 @@ RevenueAutoTrackingEnabled = false
    отправляются; приложение не вызывает `ReportEvent`/`ReportRevenue`/
    `ReportAdRevenue`.
 4. **Отзыв аналитики:** `IsSendingEnabled=false`, сессия ставится на паузу,
-   все последующие события/Revenue/Ad Revenue блокируются, накопленные
-   приложением данные не хранятся в очереди и не отправляются неожиданно
-   после повторного согласия. Уже переданные в SDK события могут находиться в
-   его буфере — это ограничение SDK.
+   все последующие события/Revenue/Ad Revenue блокируются. Незавершённые
+   pending-записи Revenue/Ad Revenue (минимальные параметры подтверждённой
+   покупки/конкретного impression, без сырого purchaseId) остаются на диске,
+   но не отправляются; обычные события в очередь не накапливаются. Уже
+   переданные в SDK события могут находиться в его буфере — это ограничение SDK.
 5. **Повторное согласие:** SDK не активируется второй раз; отправка и сессия
-   возобновляются; новые события снова проходят.
+   возобновляются; новые события снова проходят, а сохранённые pending-записи
+   повторно пытаются отправиться только при наличии нужных согласий
+   (аналитика для RuStore Revenue; аналитика и реклама для Ad Revenue).
 6. **Реклама:** `PrivacyConsent3D` управляет `YandexAds.SetUserConsent` и
    отключением встроенного AppMetrica-репортера Yandex; манифест
    `APPMETRICA_ANALYTICS_ENABLED=false` и
@@ -711,6 +869,29 @@ RevenueAutoTrackingEnabled = false
 11. Метрики DAU/WAU/MAU, длительности сессии и D1/D7/D30 не проверены в
     AppMetrica DebugView/веб-отчётах; для D1/D7/D30 нужны реальные дни
     наблюдений. Нельзя считать их подтверждёнными только по автотестам.
+12. У AppMetrica SDK нет синхронного подтверждения серверной доставки
+    `ReportRevenue`/`ReportAdRevenue`/`ReportEvent`. Успешный возврат вызова
+    означает только «передано SDK без исключения». Pending-механизм
+    обрабатывает синхронные исключения и восстановление после перезапуска,
+    но не гарантирует ровно одну серверную запись при падении процесса в
+    узком окне между вызовом SDK и сохранением состояния; это at-least-once
+    для исключительных ситуаций (см. 3.4 и 4.2).
+13. Повторные попытки не являются фоновой очередью: они выполняются только
+    на явных триггерах жизненного цикла/повторного callback/нового показа,
+    синхронно в главном потоке, без таймеров и циклов ожидания. Если
+    исключение SDK повторяется, запись остаётся до следующего триггера;
+    бесконечных повторов внутри одного вызова нет. При отзыве согласия
+    запись сохраняется, но не отправляется до его возврата.
+14. Список завершённых рекламных impression ограничен последними 128
+    SHA-256-хешами в `PlayerPrefs`: повторный callback очень старого
+    impression после многих новых показов может быть не распознан как дубль.
+    Для новых показов используется GUID-токен попытки, поэтому коллизий с
+    прежними запусками нет.
+15. Исходный `purchaseId` не входит в события, `Revenue.Payload`,
+    pending-хранилище или диагностику; в аналитике остаётся только
+    необратимый 32-hex SHA-256-хеш локального ledger. Сам `purchaseId`
+    по-прежнему нужен RuStore и внутренней логике выдачи/подтверждения
+    покупки в `ShopManager`.
 
 ## 9. Как проверить после следующего релиза
 
@@ -749,6 +930,12 @@ RevenueAutoTrackingEnabled = false
    отсутствует. Для реального (не sandbox) товара проверить в AppMetrica
    Revenue: товар, количество, валюту, сумму micros; повторно открыть магазин
    и перезапустить приложение — количество покупок и Revenue не увеличиваются.
+   Убедиться, что в `purchase_succeeded` и в `Revenue.Payload` нет
+   `purchase_id` и исходного идентификатора RuStore; локальный ledger в
+   PlayerPrefs содержит только SHA-256-хеш. При повторном callback после
+   сбоя отправки проверить, что событие не дублируется, а Revenue
+   повторяется из сохранённой записи; при отзыве согласия pending не уходит
+   до его возврата.
    При недоступности `GetPurchase` проверить `price_source=catalog` и оговорку
    в отчёте. Никогда не запускать реальную покупку без явного разрешения.
 5. **Реклама.** В DebugView проверить цепочку
@@ -765,7 +952,10 @@ RevenueAutoTrackingEnabled = false
    `[Analytics] ad_revenue <revenue> <currency> placement=...` (значение из
    `ImpressionData.rawData`, не eCPM). Проверить, что повторный callback
    impression/повторный показ не удваивает сумму, а нулевой/некорректный
-   `revenue` не создаёт запись.
+   `revenue` не создаёт запись. Повторный callback того же impression после
+   перезапуска не должен создавать вторую запись; новый показ (новый
+   GUID-токен попытки) должен создавать новую. При отзыве согласия на
+   рекламу pending не отправляется до возврата согласия.
 7. **Сессии/удержание.** В AppMetrica «Аудитория»/«Сессии» проверить
    появление сессий после согласия, рост DAU/WAU; через 1/7/30 дней —
    когортную retention. Не включать `SessionsAutoTrackingEnabled=true` и
@@ -774,9 +964,9 @@ RevenueAutoTrackingEnabled = false
 
 ## 10. Автоматические тесты этой реализации
 
-Фактические результаты на 18.12.2026:
+Фактические результаты на 18.12.2026 (после точечных исправлений по аудиту):
 
-- **EditMode:** 242 теста, все пройдены (было 146, добавлено 96).
+- **EditMode:** 257 тестов, все пройдены (было 242; добавлено 15 регрессионных).
 - **PlayMode:** 82 теста, все пройдены (было 77, добавлено 5) в Editor GUI
   при портретном GameView (1170×2532, мобильная ориентация). В headless
   batchmode с разрешением 640×480 два существующих UI-теста
@@ -785,9 +975,25 @@ RevenueAutoTrackingEnabled = false
   видимой области ScrollRect); при портретном разрешении оба проходят.
   Это ограничение разрешения тестового UI, не аналитики; код приложения и
   проверки не ослаблялись.
-- Новые файлы EditMode: `AnalyticsPayloadTests.cs` (9),
+- Новые файлы EditMode (исходная задача): `AnalyticsPayloadTests.cs` (9),
   `AdRevenueParserTests.cs` (19), `PurchaseAnalyticsLogicTests.cs` (20),
-  `RunAnalyticsStateTests.cs` (25), `AppMetricaAnalyticsIntegrationTests.cs` (23).
+  `RunAnalyticsStateTests.cs` (25), `AppMetricaAnalyticsIntegrationTests.cs`
+  (23; теперь 37 — добавлено 14 регрессионных тестов по аудиту).
+  Дополнительный файл аудита — `ShopPurchaseGrantIdempotencyTests.cs` (1):
+  проверяет, что `ShopManager.GrantPurchaseOnce` по-прежнему использует
+  исходный `purchaseId` во внутреннем журнале выдачи и не начисляет товар
+  дважды при повторном callback.
+- Регрессионные EditMode-тесты аудита покрывают: отсутствие `purchase_id`/
+  исходного `purchaseId` в `purchase_succeeded`, `Revenue.Payload`,
+  диагностике и pending-хранилище; SHA-256 ledger; раздельные состояния
+  события/Revenue; исключение `ReportRevenue` и повтор только Revenue;
+  исключение `ReportEvent` без блокировки независимой попытки Revenue;
+  восстановление pending после перезапуска без дубля события; отзыв
+  согласия и повтор после возврата; исключение `ReportAdRevenue` и повтор
+  из сохранённого исходного impression; дедупликацию после перезапуска;
+  отзыв рекламного согласия; семантику `SendRawEvent` (`true` только после
+  успешного синхронного вызова SDK; `false` для отсутствия согласия/
+  неготового SDK/невалидного имени/исключения).
 - Новые PlayMode-тесты добавлены в существующий
   `RewardedAdsConsentPlayModeTests.cs` (5): закрытие без награды,
   reward+dismiss, impression/Ad Revenue без дубля, блокировка impression без
@@ -821,20 +1027,25 @@ RevenueAutoTrackingEnabled = false
 - Gradle dependency report (`:launcher:dependencies`,
   `debugRuntimeClasspath`, `Logs/gradle-dependencies-debug.txt`) подтверждает:
   `io.appmetrica.analytics:analytics` разрешается в **8.4.1** (Yandex-запрос
-  `{strictly [8.3.0,9.0.0); prefer 8.3.0} -> 8.4.1`), дубля 8.0.0 нет;
+  `{strictly [8.3.0,9.0.0); prefer 8.3.0} -> 8.4.1`), версии 8.0.0 в
+  разрешённом графе нет; ошибок разрешения/`FAILED` нет;
   `com.yandex.android:mobileads` — **8.3.0**; RuStore core — 10.5.0, pay —
-  11.1.0. EDM4U при resolve пишет `Ignoring duplicate package
-  io.appmetrica.analytics:analytics:8.0.0 with older version` — это его
-  нормальная дедупликация, в APK идёт 8.4.1.
+  11.1.0.
 - Собран Development APK:
-  `build/Android/SafeZoneRunner-1.0.1-analytics-dev.apk` — 140 974 216 байт,
+  `build/Android/SafeZoneRunner-1.0.1-analytics-audit-dev.apk` — 162 997 640
+  байт (SHA-256 `c49dcc2d…58e634cd7`),
   versionCode 2, versionName 1.0.1, package `com.zgames.safezonerunner`,
-  ARM64 только. Сборка успешна: 0 ошибок, 975 предупреждений (шейдерные
+  ARM64 только (`arm64-v8a`). Сборка успешна: `result=Succeeded`, 0 ошибок,
+  977 предупреждений (шейдерные
   предупреждения Unity Sentis/SkyUnlit; предупреждений C# — 0, сообщений об
-  ошибках аналитики/рекламы нет), время инкрементальной сборки 1 мин 24 с
-  (после предыдущих прогревов кэша). Подпись — **Android Debug**
-  (`CN=Android Debug`, SHA-256 `216032a4…65a82a`), как и у предыдущего
-  debug-APK; release-ключ не применялся, APK не предназначен для публикации.
+  ошибках аналитики/рекламы нет), время сборки 23 мин 27 с (включая
+  пересборку native-кода после изменений C#). Подпись — **Android Debug**
+  (`CN=Android Debug`, SHA-256
+  `216032a4e104591ad120c0803e3593fc1598d0dfdfcd615a802428f3aa65a82a`),
+  как и у предыдущего debug-APK; release-ключ не применялся, APK не
+  предназначен для публикации. Сборка выполнялась с
+  `SAFEZONE_USE_DEBUG_KEY=1`; временный build-helper и правка
+  `Library/PackageCache` после сборки удалены/восстановлены.
 - Свежий APK (`aapt2 dump xmltree`) содержит:
   `com.yandex.mobile.ads.APPMETRICA_ANALYTICS_ENABLED=false`,
   `com.yandex.mobile.ads.AUTOMATIC_SDK_INITIALIZATION=false`,
@@ -845,17 +1056,23 @@ RevenueAutoTrackingEnabled = false
   поэтому установка, logcat и проверки на реальном устройстве не
   выполнялись. AppMetrica DebugView и отчёты не проверялись; реальные
   RuStore-покупки и реальный показ рекламы не запускались.
-- Технические логи сборки: `Logs/analytics-build-cli.log`,
-  `Logs/analytics-build-result.txt`, `Logs/apk-manifest-dump.txt`,
-  `Logs/gradle-dependencies-debug.txt`, `Logs/editmode-final.xml`,
-  `Logs/playmode-final.xml` (headless-прогон 80/82, см. выше о разрешении).
+- Технические логи: `Logs/audit-build-cli.log`,
+  `Logs/audit-build-result.txt`, `Logs/audit-build-status.txt`,
+  `Logs/apk-manifest-dump.txt`, `Logs/apk-badging.txt`,
+  `Logs/apk-signature.txt`, `Logs/gradle-dependencies-debug.txt`,
+  `Logs/editmode-final-mcp.txt`, `Logs/playmode-final-mcp.txt`.
+- Финальный PlayMode-прогон 82/82 выполнен в Editor GUI при
+  `Screen=1170×2532` (в GameView добавлен custom-размер 1170×2532; это
+  локальное состояние Editor, не git). Финальный EditMode-прогон 257/257
+  также выполнен в Editor GUI; оба результата — MCP `tests-run`.
 - Во время сборки встретилась инфраструктурная проблема самого Unity-MCP:
   его `LinkExtractor` в preprocess блокирует batchmode на `Client.List()`
   без таймаута. Для сборки в `Library/PackageCache` (не входит в git)
   временно добавлен fallback чтения `link.xml` из `Library/PackageCache`;
   после сборки файл восстановлен. Итоговый merged `link.xml` содержал
   сохранение `RuStorePay` (и Newtonsoft), сборка прошла; в git-изменения
-  эта правка не входит.
+  эта правка не входит. После сборки временный `Assets/packages-merged-link`
+  также удалён.
 
 Подробные фактические результаты устройства — в итоговом отчёте задачи;
 они не заменяют проверку в реальном AppMetrica.

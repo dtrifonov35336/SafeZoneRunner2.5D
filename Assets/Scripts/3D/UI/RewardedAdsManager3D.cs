@@ -58,9 +58,12 @@ public class RewardedAdsManager3D : MonoBehaviour
 
     /*
      * Идентификатор попытки показа для дедупликации impression/Ad Revenue.
-     * Увеличивается только перед реальным Show(); ключ = попытка + placement.
+     * Номер увеличивается только перед реальным Show(); вместе с
+     * уникальным токеном показа он даёт ключ, не повторяющийся между
+     * запусками приложения (нужно для восстановления pending Ad Revenue).
      */
     private int showAttemptId;
+    private string showAttemptToken;
 
     // Последние подтверждённые SDK параметры награды для dismissed/rewarded.
     private string lastRewardType;
@@ -559,6 +562,7 @@ public class RewardedAdsManager3D : MonoBehaviour
         attemptNotified = false;
         isShowing = true;
         showAttemptId++;
+        showAttemptToken = Guid.NewGuid().ToString("N");
         lastRewardType = null;
         lastRewardAmount = 0;
 
@@ -737,8 +741,12 @@ public class RewardedAdsManager3D : MonoBehaviour
             ? impressionData.rawData
             : null;
 
+        if (string.IsNullOrEmpty(showAttemptToken))
+            showAttemptToken = Guid.NewGuid().ToString("N");
+
         string attemptKey =
-            showAttemptId + ":" + currentPlacement;
+            showAttemptId + ":" + showAttemptToken + ":" +
+            currentPlacement;
 
         AppMetricaBootstrap.TrackRewardedAdImpression(
             rawData,

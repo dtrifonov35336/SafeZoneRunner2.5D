@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using Io.AppMetrica;
 using UnityEngine;
 
@@ -16,8 +17,43 @@ using UnityEngine;
 /// </summary>
 public static partial class AppMetricaBootstrap
 {
+    private const string AdRevenuePendingStoreKey =
+        "SafeZone_AnalyticsAdRevenuePending";
+
+    private const string CompletedAdImpressionsKey =
+        "SafeZone_AnalyticsAdImpressionsSent";
+
+    private const int MaxRememberedAdImpressions = 128;
+
     private static readonly HashSet<string> reportedAdImpressions =
         new HashSet<string>(StringComparer.Ordinal);
+
+    private static readonly List<string> completedAdImpressions =
+        new List<string>();
+
+    private static bool adImpressionHistoryLoaded;
+    private static bool isFlushingAdPending;
+
+    [Serializable]
+    private sealed class PendingAdRevenueState
+    {
+        public string keyHash;
+        public string placement;
+        public string adUnitId;
+        public string network;
+        public string currency;
+        public string revenueText;
+        public string precision;
+        public bool eventSent;
+        public bool revenuePending;
+    }
+
+    [Serializable]
+    private sealed class PendingAdRevenueStore
+    {
+        public List<PendingAdRevenueState> items =
+            new List<PendingAdRevenueState>();
+    }
 
     private static readonly string[] AdStages =
     {
@@ -45,6 +81,35 @@ public static partial class AppMetricaBootstrap
     private static void ResetAdAnalyticsState()
     {
         reportedAdImpressions.Clear();
+        completedAdImpressions.Clear();
+        adImpressionHistoryLoaded = false;
+        isFlushingAdPending = false;
+    }
+
+    private static string NormalizePlacement(string placement)
+    {
+        if (string.IsNullOrWhiteSpace(placement))
+            return "other";
+
+        string value = placement.Trim();
+
+        if (value.Length > 64)
+            value = value.Substring(0, 64);
+
+        return value;
+    }
+
+    private static string NormalizeAdUnitId(string adUnitId)
+    {
+        if (string.IsNullOrWhiteSpace(adUnitId))
+            return null;
+
+        string value = adUnitId.Trim();
+
+        if (value.Length > 100)
+            value = value.Substring(0, 100);
+
+        return value;
     }
 
     private static AnalyticsPayload CreateAdPayload(string placement)
@@ -58,9 +123,7 @@ public static partial class AppMetricaBootstrap
                 AnalyticsValues.AdFormatRewarded)
             .AddString(
                 AnalyticsParams.Placement,
-                string.IsNullOrWhiteSpace(placement)
-                    ? "other"
-                    : placement,
+                NormalizePlacement(placement),
                 64);
     }
 
@@ -238,6 +301,13 @@ public static partial class AppMetricaBootstrap
     /// отправляет rewarded_ad_impression и при валидном положительном
     /// доходе — Ad Revenue в AppMetrica. Нулевой/отсутствующий доход не
     /// превращается в фиктивную сумму.
+    ///
+    /// Ключ попытки уникален в пределах установки (GUID показыва + номер +
+    /// placement), поэтому его хеш можно безопасно использовать для
+    /// восстановления после перезапуска. Незавершённая отправка сохраняет
+    /// минимальные нормализованные ILRD-поля конкретного impression;
+    /// успешно обработанные impression запоминаются только SHA-256-хешами
+    /// (ограниченный список последних 128).
     /// </summary>
     public static bool TrackRewardedAdImpression(
         string rawData,
@@ -251,25 +321,173 @@ public static partial class AppMetricaBootstrap
         string key = string.IsNullOrWhiteSpace(attemptKey)
             ? (placement ?? "other") + "|" + (rawData ?? string.Empty)
             : attemptKey.Trim();
+        string keyHash = AnalyticsDedupe.StableKey(key);
 
-        if (reportedAdImpressions.Contains(key))
-            return false;
+        EnsureAdImpressionHistoryLoaded();
 
-        reportedAdImpressions.Add(key);
+        PendingAdRevenueStore store = LoadAdPendingStore();
+        PendingAdRevenueState state = FindAdPending(store, keyHash);
 
-        SendAdAnalyticsEvent(
-            AnalyticsEvents.RewardedAdImpression,
-            CreateAdPayload(placement));
-
-        AdRevenueInfo info;
-
-        if (AdRevenueParser.TryParse(rawData, out info) &&
-            info.HasRevenue)
+        if (state == null)
         {
-            ReportAdRevenueInternal(info, placement, adUnitId);
+            if (reportedAdImpressions.Contains(key) ||
+                completedAdImpressions.Contains(keyHash))
+            {
+                return false;
+            }
+
+            state = CreatePendingAdState(
+                keyHash,
+                rawData,
+                placement,
+                adUnitId);
+            store.items.Add(state);
+
+            /*
+             * Сохраняем нормализованные данные impression до вызова SDK:
+             * при исключении/обрыве процесса повтор использует именно их,
+             * а не новый callback или пересчитанный доход.
+             */
+            SaveAdPendingStore(store);
+        }
+        else if (reportedAdImpressions.Contains(key) && !state.eventSent)
+        {
+            state.eventSent = true;
         }
 
-        return true;
+        bool eventSentNow;
+        bool done = ProcessAdPendingState(state, key, out eventSentNow);
+
+        if (done)
+        {
+            store.items.Remove(state);
+            RememberCompletedAdImpression(keyHash);
+        }
+
+        SaveAdPendingStore(store);
+        return eventSentNow;
+    }
+
+    private static PendingAdRevenueState CreatePendingAdState(
+        string keyHash,
+        string rawData,
+        string placement,
+        string adUnitId)
+    {
+        AdRevenueInfo info;
+        bool hasRevenue =
+            AdRevenueParser.TryParse(rawData, out info) &&
+            info != null &&
+            info.HasRevenue;
+
+        string safePlacement = NormalizePlacement(placement);
+        string effectiveUnitId = hasRevenue &&
+            !string.IsNullOrWhiteSpace(info.AdUnitId)
+                ? info.AdUnitId
+                : adUnitId;
+
+        return new PendingAdRevenueState
+        {
+            keyHash = keyHash,
+            placement = safePlacement,
+            adUnitId = NormalizeAdUnitId(effectiveUnitId),
+            network = hasRevenue ? info.AdNetwork : null,
+            currency = hasRevenue ? info.Currency : null,
+            revenueText = hasRevenue
+                ? info.Revenue.ToString(CultureInfo.InvariantCulture)
+                : null,
+            precision = hasRevenue ? info.Precision : null,
+            eventSent = false,
+            revenuePending = hasRevenue
+        };
+    }
+
+    private static bool ProcessAdPendingState(
+        PendingAdRevenueState state,
+        string rawAttemptKey,
+        out bool eventSentNow)
+    {
+        eventSentNow = false;
+
+        if (state == null)
+            return true;
+
+        if (!state.eventSent)
+        {
+            bool sent = SendAdAnalyticsEvent(
+                AnalyticsEvents.RewardedAdImpression,
+                CreateAdPayload(state.placement));
+
+            if (sent)
+            {
+                state.eventSent = true;
+                eventSentNow = true;
+
+                if (!string.IsNullOrEmpty(rawAttemptKey))
+                    reportedAdImpressions.Add(rawAttemptKey);
+            }
+        }
+
+        if (state.revenuePending)
+        {
+            if (TrySendPendingAdRevenue(state))
+                state.revenuePending = false;
+        }
+
+        return state.eventSent && !state.revenuePending;
+    }
+
+    private static bool TrySendPendingAdRevenue(
+        PendingAdRevenueState state)
+    {
+        if (state == null || !state.revenuePending)
+            return true;
+
+        if (!CanSendAnalytics(requireAdsConsent: true))
+            return false;
+
+        if (string.IsNullOrWhiteSpace(state.currency) ||
+            string.IsNullOrWhiteSpace(state.revenueText))
+        {
+            return true;
+        }
+
+        string currency = null;
+
+        if (!PurchaseAnalyticsLogic.TryNormalizeCurrency(
+                state.currency,
+                out currency))
+        {
+            return true;
+        }
+
+        decimal revenue;
+
+        if (!decimal.TryParse(
+                state.revenueText,
+                NumberStyles.Number,
+                CultureInfo.InvariantCulture,
+                out revenue) ||
+            revenue <= 0m)
+        {
+            return true;
+        }
+
+        AdRevenueInfo info = new AdRevenueInfo
+        {
+            Revenue = revenue,
+            Currency = currency,
+            NetworkName = state.network,
+            AdUnitId = state.adUnitId,
+            Precision = state.precision,
+            HasRevenue = true,
+            HasValidJson = true
+        };
+
+        return ReportAdRevenueInternal(
+            info,
+            state.placement,
+            state.adUnitId);
     }
 
     private static bool ReportAdRevenueInternal(
@@ -285,6 +503,7 @@ public static partial class AppMetricaBootstrap
 
         try
         {
+            string safePlacement = NormalizePlacement(placement);
             string unitId = !string.IsNullOrWhiteSpace(info.AdUnitId)
                 ? info.AdUnitId
                 : adUnitId;
@@ -294,8 +513,8 @@ public static partial class AppMetricaBootstrap
                 info.Currency)
             {
                 AdNetwork = info.AdNetwork,
-                AdPlacementId = placement,
-                AdPlacementName = placement,
+                AdPlacementId = safePlacement,
+                AdPlacementName = safePlacement,
                 AdType = AdType.Rewarded,
                 AdUnitId = string.IsNullOrWhiteSpace(unitId)
                     ? null
@@ -304,25 +523,28 @@ public static partial class AppMetricaBootstrap
                 Precision = info.Precision,
                 Payload = new Dictionary<string, string>
                 {
-                    { "placement", placement ?? "other" },
+                    { "placement", safePlacement },
                     { "ad_format", AnalyticsValues.AdFormatRewarded },
                     { "source", "yandex_ilrd" }
                 }
             };
 
-#if UNITY_ANDROID && !UNITY_EDITOR
-            AppMetrica.ReportAdRevenue(adRevenue);
-#endif
+            string diagnostic = BuildAdRevenueDiagnostic(
+                info,
+                safePlacement,
+                adRevenue);
+
+            ReportAdRevenueToSdk(adRevenue, diagnostic);
 
             TrackedAdRevenueCount++;
-            NotifyAdRevenueObserver(info, placement, adRevenue);
+            NotifyAdRevenueObserver(diagnostic);
             DebugLog(
                 "[Analytics] ad_revenue " +
                 info.Revenue.ToString(
                     "0.######",
                     CultureInfo.InvariantCulture) +
                 " " + info.Currency +
-                " placement=" + placement);
+                " placement=" + safePlacement);
             return true;
         }
         catch (Exception exception)
@@ -334,35 +556,74 @@ public static partial class AppMetricaBootstrap
         }
     }
 
-    private static void NotifyAdRevenueObserver(
+    private static void ReportAdRevenueToSdk(
+        AdRevenue adRevenue,
+        string diagnostic)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        AppMetrica.ReportAdRevenue(adRevenue);
+#elif UNITY_EDITOR || DEVELOPMENT_BUILD
+        Action<string> sender = TestReportAdRevenueSender;
+
+        if (sender != null)
+            sender(diagnostic);
+#endif
+    }
+
+    private static string BuildAdRevenueDiagnostic(
         AdRevenueInfo info,
         string placement,
         AdRevenue adRevenue)
+    {
+        StringBuilder payload = new StringBuilder();
+
+        if (adRevenue != null && adRevenue.Payload != null)
+        {
+            payload.Append("{");
+            bool first = true;
+
+            foreach (KeyValuePair<string, string> pair in
+                     adRevenue.Payload)
+            {
+                if (!first)
+                    payload.Append(",");
+
+                first = false;
+                payload.Append("\"")
+                    .Append(pair.Key)
+                    .Append("\":\"")
+                    .Append(pair.Value)
+                    .Append("\"");
+            }
+
+            payload.Append("}");
+        }
+
+        return new AnalyticsPayload()
+            .AddString(
+                "revenue",
+                info.Revenue.ToString(
+                    "0.######",
+                    CultureInfo.InvariantCulture))
+            .AddString("currency", info.Currency)
+            .AddString("ad_network", info.AdNetwork)
+            .AddString("placement", placement)
+            .AddString("precision", info.Precision)
+            .AddString("ad_unit_id", info.AdUnitId)
+            .AddString("revenue_value", adRevenue.AdRevenueValue)
+            .AddString("payload", payload.ToString())
+            .ToJson();
+    }
+
+    private static void NotifyAdRevenueObserver(string diagnosticJson)
     {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         try
         {
             Action<string> observer = TestAdRevenueObserver;
 
-            if (observer == null)
-                return;
-
-            AnalyticsPayload diagnostic = new AnalyticsPayload()
-                .AddString(
-                    "revenue",
-                    info.Revenue.ToString(
-                        "0.######",
-                        CultureInfo.InvariantCulture))
-                .AddString("currency", info.Currency)
-                .AddString("ad_network", info.AdNetwork)
-                .AddString("placement", placement)
-                .AddString("precision", info.Precision)
-                .AddString("ad_unit_id", info.AdUnitId)
-                .AddString(
-                    "revenue_value",
-                    adRevenue.AdRevenueValue);
-
-            observer(diagnostic.ToJson());
+            if (observer != null)
+                observer(diagnosticJson);
         }
         catch (Exception exception)
         {
@@ -371,6 +632,248 @@ public static partial class AppMetricaBootstrap
                 exception.GetType().Name);
         }
 #endif
+    }
+
+    private static void EnsureAdImpressionHistoryLoaded()
+    {
+        if (adImpressionHistoryLoaded)
+            return;
+
+        adImpressionHistoryLoaded = true;
+        completedAdImpressions.Clear();
+
+        try
+        {
+            string raw = PlayerPrefs.GetString(
+                CompletedAdImpressionsKey,
+                string.Empty);
+
+            if (string.IsNullOrEmpty(raw))
+                return;
+
+            string[] parts = raw.Split(
+                new[] { ',' },
+                StringSplitOptions.RemoveEmptyEntries);
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i].Trim();
+
+                if (part.Length == 32 &&
+                    !completedAdImpressions.Contains(part))
+                {
+                    completedAdImpressions.Add(part);
+                }
+            }
+
+            while (completedAdImpressions.Count >
+                   MaxRememberedAdImpressions)
+            {
+                completedAdImpressions.RemoveAt(0);
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Ad impression history load failed: " +
+                exception.GetType().Name);
+        }
+    }
+
+    private static void RememberCompletedAdImpression(string keyHash)
+    {
+        if (string.IsNullOrEmpty(keyHash))
+            return;
+
+        EnsureAdImpressionHistoryLoaded();
+
+        if (!completedAdImpressions.Contains(keyHash))
+            completedAdImpressions.Add(keyHash);
+
+        while (completedAdImpressions.Count >
+               MaxRememberedAdImpressions)
+        {
+            completedAdImpressions.RemoveAt(0);
+        }
+
+        try
+        {
+            PlayerPrefs.SetString(
+                CompletedAdImpressionsKey,
+                string.Join(
+                    ",",
+                    completedAdImpressions.ToArray()));
+            PlayerPrefs.Save();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Ad impression history save failed: " +
+                exception.GetType().Name);
+        }
+    }
+
+    private static PendingAdRevenueStore LoadAdPendingStore()
+    {
+        PendingAdRevenueStore store = null;
+        string json = PlayerPrefs.GetString(
+            AdRevenuePendingStoreKey,
+            string.Empty);
+
+        if (!string.IsNullOrEmpty(json))
+        {
+            try
+            {
+                store = JsonUtility.FromJson<PendingAdRevenueStore>(json);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(
+                    "[Analytics] Pending ad revenue store is corrupted: " +
+                    exception.GetType().Name);
+            }
+        }
+
+        if (store == null || store.items == null)
+            store = new PendingAdRevenueStore();
+
+        for (int i = store.items.Count - 1; i >= 0; i--)
+        {
+            PendingAdRevenueState item = store.items[i];
+            bool valid =
+                item != null &&
+                !string.IsNullOrEmpty(item.keyHash) &&
+                item.keyHash.Length == 32 &&
+                item.placement != null &&
+                item.placement.Length <= 64;
+
+            if (valid && item.revenuePending)
+            {
+                string normalized = null;
+                decimal revenue;
+                valid =
+                    PurchaseAnalyticsLogic.TryNormalizeCurrency(
+                        item.currency,
+                        out normalized) &&
+                    item.currency == normalized &&
+                    decimal.TryParse(
+                        item.revenueText,
+                        NumberStyles.Number,
+                        CultureInfo.InvariantCulture,
+                        out revenue) &&
+                    revenue > 0m;
+            }
+
+            if (!valid)
+                store.items.RemoveAt(i);
+        }
+
+        return store;
+    }
+
+    private static void SaveAdPendingStore(
+        PendingAdRevenueStore store)
+    {
+        try
+        {
+            if (store == null ||
+                store.items == null ||
+                store.items.Count == 0)
+            {
+                PlayerPrefs.DeleteKey(AdRevenuePendingStoreKey);
+            }
+            else
+            {
+                PlayerPrefs.SetString(
+                    AdRevenuePendingStoreKey,
+                    JsonUtility.ToJson(store));
+            }
+
+            PlayerPrefs.Save();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Failed to persist pending ad revenue: " +
+                exception.GetType().Name);
+        }
+    }
+
+    private static PendingAdRevenueState FindAdPending(
+        PendingAdRevenueStore store,
+        string keyHash)
+    {
+        if (store == null ||
+            store.items == null ||
+            string.IsNullOrEmpty(keyHash))
+        {
+            return null;
+        }
+
+        for (int i = 0; i < store.items.Count; i++)
+        {
+            if (store.items[i] != null &&
+                store.items[i].keyHash == keyHash)
+            {
+                return store.items[i];
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Повторные попытки только для незавершённых impression/Ad Revenue.
+    /// Использует сохранённые исходные данные impression; не пересчитывает
+    /// доход, не создаёт запись для нулевого/невалидного ILRD, не работает
+    /// без обоих согласий. Вызывается на явных триггерах жизненного цикла
+    /// без таймеров и бесконечных циклов.
+    /// </summary>
+    private static void RetryPendingAdRevenue()
+    {
+        if (isFlushingAdPending ||
+            !CanSendAnalytics(requireAdsConsent: true))
+        {
+            return;
+        }
+
+        isFlushingAdPending = true;
+
+        try
+        {
+            EnsureAdImpressionHistoryLoaded();
+            PendingAdRevenueStore store = LoadAdPendingStore();
+
+            for (int i = store.items.Count - 1; i >= 0; i--)
+            {
+                if (!CanSendAnalytics(requireAdsConsent: true))
+                    break;
+
+                PendingAdRevenueState state = store.items[i];
+                bool done = ProcessAdPendingState(
+                    state,
+                    null,
+                    out _);
+
+                if (done)
+                {
+                    store.items.RemoveAt(i);
+                    RememberCompletedAdImpression(state.keyHash);
+                }
+
+                SaveAdPendingStore(store);
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Pending ad revenue retry failed: " +
+                exception.GetType().Name);
+        }
+        finally
+        {
+            isFlushingAdPending = false;
+        }
     }
 
     // =========================================================

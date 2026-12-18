@@ -58,11 +58,31 @@ public class AppMetricaAnalyticsIntegrationTests
         "analytics-test-purchase-6",
         "analytics-test-purchase-7",
         "analytics-test-purchase-8",
-        "analytics-test-purchase-9"
+        "analytics-test-purchase-9",
+        "analytics-test-purchase-10",
+        "analytics-test-purchase-11",
+        "analytics-test-purchase-12",
+        "analytics-test-purchase-13",
+        "analytics-test-purchase-14",
+        "analytics-test-purchase-15",
+        "analytics-test-purchase-16",
+        "analytics-test-purchase-17",
+        "analytics-test-purchase-18",
+        "analytics-test-purchase-19",
+        "analytics-test-purchase-20"
     };
 
     private const string LedgerPrefix =
         "SafeZone_AnalyticsPurchaseSuccess_";
+
+    private const string PurchasePendingStoreKey =
+        "SafeZone_AnalyticsPurchasePending";
+
+    private const string AdRevenuePendingStoreKey =
+        "SafeZone_AnalyticsAdRevenuePending";
+
+    private const string CompletedAdImpressionsKey =
+        "SafeZone_AnalyticsAdImpressionsSent";
 
     private Type appType;
     private Type consentType;
@@ -81,12 +101,17 @@ public class AppMetricaAnalyticsIntegrationTests
     private FieldInfo eventObserverField;
     private FieldInfo revenueObserverField;
     private FieldInfo adRevenueObserverField;
+    private FieldInfo reportEventSenderField;
+    private FieldInfo reportRevenueSenderField;
+    private FieldInfo reportAdRevenueSenderField;
 
     private readonly List<KeyValuePair<string, string>> events =
         new List<KeyValuePair<string, string>>();
 
     private readonly List<string> revenues = new List<string>();
     private readonly List<string> adRevenues = new List<string>();
+    private readonly List<string> revenueRequests = new List<string>();
+    private readonly List<string> adRevenueRequests = new List<string>();
 
     private readonly Dictionary<string, int> savedInts =
         new Dictionary<string, int>();
@@ -138,10 +163,19 @@ public class AppMetricaAnalyticsIntegrationTests
         revenueObserverField = appType.GetField("TestRevenueObserver", Flags);
         adRevenueObserverField =
             appType.GetField("TestAdRevenueObserver", Flags);
+        reportEventSenderField =
+            appType.GetField("TestReportEventSender", Flags);
+        reportRevenueSenderField =
+            appType.GetField("TestReportRevenueSender", Flags);
+        reportAdRevenueSenderField =
+            appType.GetField("TestReportAdRevenueSender", Flags);
 
         Assert.IsNotNull(eventObserverField);
         Assert.IsNotNull(revenueObserverField);
         Assert.IsNotNull(adRevenueObserverField);
+        Assert.IsNotNull(reportEventSenderField);
+        Assert.IsNotNull(reportRevenueSenderField);
+        Assert.IsNotNull(reportAdRevenueSenderField);
 
         SavePrefs();
         ClearTestLedger();
@@ -194,9 +228,8 @@ public class AppMetricaAnalyticsIntegrationTests
         Assert.AreEqual(1, payloads.Count);
 
         StringAssert.Contains("\"product_id\":\"pack_coins\"", payloads[0]);
-        StringAssert.Contains(
-            "\"purchase_id\":\"" + PurchaseIds[0] + "\"",
-            payloads[0]);
+        StringAssert.DoesNotContain("purchase_id", payloads[0]);
+        StringAssert.DoesNotContain(PurchaseIds[0], payloads[0]);
         StringAssert.Contains("\"price\":199", payloads[0]);
         StringAssert.Contains("\"currency\":\"RUB\"", payloads[0]);
         StringAssert.Contains("\"quantity\":1", payloads[0]);
@@ -215,9 +248,19 @@ public class AppMetricaAnalyticsIntegrationTests
         StringAssert.Contains("\"price_micros\":199000000", revenues[0]);
         StringAssert.Contains("\"currency\":\"RUB\"", revenues[0]);
         StringAssert.Contains("\"product_id\":\"pack_coins\"", revenues[0]);
+        StringAssert.DoesNotContain("purchase_id", revenues[0]);
+        StringAssert.DoesNotContain(PurchaseIds[0], revenues[0]);
         StringAssert.Contains(
             "\"price_source\":\"purchase\"",
             revenues[0]);
+        Assert.AreEqual(
+            1,
+            PlayerPrefs.GetInt(
+                LedgerPrefix +
+                PurchaseAnalyticsLogic.StablePurchaseKey(
+                    PurchaseIds[0]),
+                0),
+            "Ledger должен хранить SHA-256-хеш purchaseId.");
         Assert.AreEqual(1, IntProperty("TrackedRevenueCount"));
         Assert.AreEqual(0, IntProperty("TrackedAdRevenueCount"));
     }
@@ -482,6 +525,210 @@ public class AppMetricaAnalyticsIntegrationTests
         Assert.AreEqual(0, IntProperty("TrackedRevenueCount"));
     }
 
+    [Test]
+    public void PurchaseSucceeded_DoesNotSendPurchaseId_ButKeepsHashLedger()
+    {
+        string rawId = PurchaseIds[9];
+        string hash = PurchaseAnalyticsLogic.StablePurchaseKey(rawId);
+
+        Assert.AreEqual(32, hash.Length);
+        Assert.AreNotEqual(rawId, hash);
+
+        SetRevenueSender(json => revenueRequests.Add(json));
+
+        Assert.IsTrue(
+            PurchaseSucceeded(
+                "pack_coins", "pack_coins", rawId,
+                19900, "RUB", 1, false, true,
+                AnalyticsValues.PriceSourcePurchase));
+
+        string eventPayload = Events("purchase_succeeded")[0];
+        Assert.AreEqual(1, revenueRequests.Count);
+
+        StringAssert.DoesNotContain("purchase_id", eventPayload);
+        StringAssert.DoesNotContain(rawId, eventPayload);
+        StringAssert.DoesNotContain("purchase_id", revenueRequests[0]);
+        StringAssert.DoesNotContain(rawId, revenueRequests[0]);
+        StringAssert.DoesNotContain(rawId, revenues[0]);
+
+        StringAssert.Contains(
+            "\"price_micros\":199000000", revenueRequests[0]);
+        StringAssert.Contains(
+            "\"currency\":\"RUB\"", revenueRequests[0]);
+        StringAssert.Contains(
+            "\"payload\":", revenueRequests[0]);
+
+        Assert.AreEqual(
+            1,
+            PlayerPrefs.GetInt(LedgerPrefix + hash, 0),
+            "Локальный ledger продолжает использовать SHA-256-хеш.");
+        Assert.IsFalse(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+    }
+
+    [Test]
+    public void PurchaseSucceeded_RevenueSdkException_RetriesOnlyRevenue()
+    {
+        string rawId = PurchaseIds[10];
+        string hash = PurchaseAnalyticsLogic.StablePurchaseKey(rawId);
+
+        SetRevenueSender(_ =>
+            throw new InvalidOperationException("sdk revenue boom"));
+
+        Assert.IsTrue(
+            PurchaseSucceeded(
+                "pack_coins", "pack_coins", rawId,
+                19900, "RUB", 1, false, true,
+                AnalyticsValues.PriceSourcePurchase));
+
+        Assert.AreEqual(1, Events("purchase_succeeded").Count);
+        Assert.AreEqual(0, revenues.Count);
+        Assert.AreEqual(0, IntProperty("TrackedRevenueCount"));
+        Assert.IsTrue(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+
+        SetRevenueSender(json => revenueRequests.Add(json));
+
+        Assert.IsFalse(
+            PurchaseSucceeded(
+                "pack_coins", "pack_coins", rawId,
+                19900, "RUB", 1, false, true,
+                AnalyticsValues.PriceSourcePurchase),
+            "Повторный callback не должен отправлять purchase_succeeded ещё раз.");
+
+        Assert.AreEqual(1, Events("purchase_succeeded").Count);
+        Assert.AreEqual(1, revenues.Count);
+        Assert.AreEqual(1, revenueRequests.Count);
+        Assert.AreEqual(1, IntProperty("TrackedRevenueCount"));
+        Assert.IsTrue(PlayerPrefs.GetInt(LedgerPrefix + hash, 0) == 1);
+        Assert.IsFalse(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+    }
+
+    [Test]
+    public void PurchaseSucceeded_EventSdkException_DoesNotBlockRevenueRetry()
+    {
+        string rawId = PurchaseIds[11];
+
+        reportEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) =>
+                throw new InvalidOperationException("sdk event boom")));
+        SetRevenueSender(json => revenueRequests.Add(json));
+
+        Assert.IsFalse(
+            PurchaseSucceeded(
+                "pack_coins", "pack_coins", rawId,
+                19900, "RUB", 1, false, true,
+                AnalyticsValues.PriceSourcePurchase));
+
+        Assert.AreEqual(0, Events("purchase_succeeded").Count);
+        Assert.AreEqual(1, revenues.Count);
+        Assert.AreEqual(1, revenueRequests.Count);
+        Assert.AreEqual(1, IntProperty("TrackedRevenueCount"));
+        Assert.IsTrue(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+
+        reportEventSenderField.SetValue(null, null);
+
+        Assert.IsTrue(
+            PurchaseSucceeded(
+                "pack_coins", "pack_coins", rawId,
+                19900, "RUB", 1, false, true,
+                AnalyticsValues.PriceSourcePurchase));
+
+        Assert.AreEqual(1, Events("purchase_succeeded").Count);
+        Assert.AreEqual(1, revenues.Count);
+        Assert.AreEqual(1, revenueRequests.Count);
+        Assert.AreEqual(1, IntProperty("TrackedRevenueCount"));
+        Assert.IsFalse(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+    }
+
+    [Test]
+    public void PurchaseSucceeded_RevenueRetryAfterRestart_UsesStoredConfirmedData()
+    {
+        string rawId = PurchaseIds[12];
+
+        SetRevenueSender(_ =>
+            throw new InvalidOperationException("sdk revenue boom"));
+
+        Assert.IsTrue(
+            PurchaseSucceeded(
+                "big_pack_coin", "big_pack_coin", rawId,
+                39900, "rub", 1, false, true,
+                AnalyticsValues.PriceSourceCatalog));
+
+        Assert.AreEqual(0, revenues.Count);
+        Assert.IsTrue(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+
+        string pendingJson = PlayerPrefs.GetString(
+            PurchasePendingStoreKey,
+            string.Empty);
+
+        StringAssert.DoesNotContain(rawId, pendingJson);
+        StringAssert.DoesNotContain("purchase_id", pendingJson);
+
+        RestartAppKeepPending();
+
+        Assert.AreEqual(0, Events("purchase_succeeded").Count);
+        Assert.AreEqual(1, revenues.Count);
+        StringAssert.Contains(
+            "\"price_micros\":399000000", revenues[0]);
+        StringAssert.Contains("\"currency\":\"RUB\"", revenues[0]);
+        StringAssert.Contains("\"product_id\":\"big_pack_coin\"", revenues[0]);
+        StringAssert.Contains(
+            "\"price_source\":\"catalog\"", revenues[0]);
+        StringAssert.DoesNotContain(rawId, revenues[0]);
+        Assert.AreEqual(1, IntProperty("TrackedRevenueCount"));
+        Assert.IsFalse(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+
+        Assert.IsFalse(
+            PurchaseSucceeded(
+                "big_pack_coin", "big_pack_coin", rawId,
+                39900, "rub", 1, false, true,
+                AnalyticsValues.PriceSourceCatalog));
+
+        Assert.AreEqual(0, events.Count);
+        Assert.AreEqual(
+            1,
+            revenues.Count,
+            "Повторный callback не должен добавлять ещё один Revenue.");
+        Assert.AreEqual(1, IntProperty("TrackedRevenueCount"));
+    }
+
+    [Test]
+    public void PurchaseRevenue_PendingRetry_BlockedByConsentRevokeUntilRegrant()
+    {
+        string rawId = PurchaseIds[13];
+
+        SetRevenueSender(_ =>
+            throw new InvalidOperationException("sdk revenue boom"));
+
+        Assert.IsTrue(
+            PurchaseSucceeded(
+                "pack_crystals", "pack_crystals", rawId,
+                14900, "RUB", 1, false, true,
+                AnalyticsValues.PriceSourcePurchase));
+
+        Assert.AreEqual(0, revenues.Count);
+        Assert.IsTrue(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+
+        SetRevenueSender(json => revenueRequests.Add(json));
+
+        consentSetAnalytics.Invoke(null, new object[] { false });
+        Call("HandleApplicationPause", false);
+
+        Assert.IsFalse((bool)Property("IsSendingEnabled"));
+        Assert.AreEqual(
+            0,
+            revenues.Count,
+            "После отзыва согласия pending Revenue не должен отправляться.");
+        Assert.IsTrue(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+
+        consentSetAnalytics.Invoke(null, new object[] { true });
+
+        Assert.IsTrue((bool)Property("IsSendingEnabled"));
+        Assert.AreEqual(1, revenues.Count);
+        Assert.AreEqual(1, revenueRequests.Count);
+        Assert.IsFalse(PlayerPrefs.HasKey(PurchasePendingStoreKey));
+    }
+
     // =========================================================
     // РЕКЛАМА, AD REVENUE И СОГЛАСИЯ
     // =========================================================
@@ -624,6 +871,152 @@ public class AppMetricaAnalyticsIntegrationTests
         StringAssert.Contains("\"error_type\":\"show_failed\"", payload);
         StringAssert.DoesNotContain("error_code", payload);
         StringAssert.DoesNotContain("Message", payload);
+    }
+
+    [Test]
+    public void AdRevenue_SdkException_RetriedFromStoredImpression()
+    {
+        string raw = ValidImpression("RUB", "0.123456");
+        string attempt = "retry-attempt-1:revive";
+
+        SetAdRevenueSender(_ =>
+            throw new InvalidOperationException("sdk ad revenue boom"));
+
+        Assert.IsTrue(
+            (bool)Call(
+                "TrackRewardedAdImpression",
+                raw, "revive", "R-M-20283523-1", attempt));
+
+        Assert.AreEqual(1, Events("rewarded_ad_impression").Count);
+        Assert.AreEqual(0, adRevenues.Count);
+        Assert.AreEqual(0, IntProperty("TrackedAdRevenueCount"));
+        Assert.IsTrue(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
+
+        string pendingJson = PlayerPrefs.GetString(
+            AdRevenuePendingStoreKey,
+            string.Empty);
+
+        StringAssert.Contains("0.123456", pendingJson);
+        StringAssert.DoesNotContain(attempt, pendingJson);
+
+        SetAdRevenueSender(json => adRevenueRequests.Add(json));
+
+        /*
+         * Повторный callback с тем же attemptKey, но другими raw-данными:
+         * должна использоваться сохранённая сумма конкретного impression,
+         * а impression-событие не должно отправляться второй раз.
+         */
+        Assert.IsFalse(
+            (bool)Call(
+                "TrackRewardedAdImpression",
+                ValidImpression("USD", "9.99"),
+                "revive",
+                "R-M-20283523-1",
+                attempt));
+
+        Assert.AreEqual(1, Events("rewarded_ad_impression").Count);
+        Assert.AreEqual(1, adRevenues.Count);
+        Assert.AreEqual(1, adRevenueRequests.Count);
+        StringAssert.Contains("\"revenue\":\"0.123456\"", adRevenues[0]);
+        StringAssert.Contains("\"currency\":\"RUB\"", adRevenues[0]);
+        StringAssert.Contains("\"ad_network\":\"yandex\"", adRevenues[0]);
+        StringAssert.Contains("\"placement\":\"revive\"", adRevenues[0]);
+        StringAssert.Contains("\"precision\":\"estimated\"", adRevenues[0]);
+        StringAssert.DoesNotContain("9.99", adRevenues[0]);
+        Assert.AreEqual(1, IntProperty("TrackedAdRevenueCount"));
+        Assert.IsFalse(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
+    }
+
+    [Test]
+    public void AdRevenue_RetryAfterRestart_EmitsOnceAndDeduplicatesRepeatedImpression()
+    {
+        string raw = ValidImpression("USD", "0.25");
+        string attempt = "restart-attempt-1:shop_coins";
+
+        SetAdRevenueSender(_ =>
+            throw new InvalidOperationException("sdk ad revenue boom"));
+
+        Assert.IsTrue(
+            (bool)Call(
+                "TrackRewardedAdImpression",
+                raw, "shop_coins", "R-M-20283523-1", attempt));
+
+        Assert.AreEqual(1, Events("rewarded_ad_impression").Count);
+        Assert.AreEqual(0, adRevenues.Count);
+        Assert.IsTrue(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
+
+        RestartAppKeepPending();
+
+        Assert.AreEqual(
+            0,
+            Events("rewarded_ad_impression").Count,
+            "Impression-событие уже было передано SDK до перезапуска.");
+        Assert.AreEqual(1, adRevenues.Count);
+        StringAssert.Contains("\"currency\":\"USD\"", adRevenues[0]);
+        StringAssert.Contains("\"revenue\":\"0.25\"", adRevenues[0]);
+        StringAssert.Contains("\"placement\":\"shop_coins\"", adRevenues[0]);
+        Assert.AreEqual(1, IntProperty("TrackedAdRevenueCount"));
+        Assert.IsFalse(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
+
+        Assert.IsFalse(
+            (bool)Call(
+                "TrackRewardedAdImpression",
+                raw, "shop_coins", "R-M-20283523-1", attempt),
+            "Повторный callback того же impression после перезапуска не должен дублировать Ad Revenue.");
+
+        Assert.AreEqual(0, Events("rewarded_ad_impression").Count);
+        Assert.AreEqual(
+            1,
+            adRevenues.Count,
+            "Повторный callback не должен добавлять ещё один Ad Revenue.");
+        Assert.AreEqual(1, IntProperty("TrackedAdRevenueCount"));
+
+        Assert.IsTrue(
+            (bool)Call(
+                "TrackRewardedAdImpression",
+                ValidImpression("USD", "0.30"),
+                "shop_coins",
+                "R-M-20283523-1",
+                "restart-attempt-2:shop_coins"),
+            "Новый impression с новым attemptKey должен отправляться.");
+
+        Assert.AreEqual(1, Events("rewarded_ad_impression").Count);
+        Assert.AreEqual(2, adRevenues.Count);
+    }
+
+    [Test]
+    public void AdRevenue_PendingRetry_BlockedByAdsConsentRevokeUntilRegrant()
+    {
+        string raw = ValidImpression("RUB", "0.5");
+        string attempt = "consent-ad-attempt-1:revive";
+
+        SetAdRevenueSender(_ =>
+            throw new InvalidOperationException("sdk ad revenue boom"));
+
+        Assert.IsTrue(
+            (bool)Call(
+                "TrackRewardedAdImpression",
+                raw, "revive", "R-M-20283523-1", attempt));
+
+        Assert.AreEqual(0, adRevenues.Count);
+        Assert.IsTrue(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
+
+        SetAdRevenueSender(json => adRevenueRequests.Add(json));
+
+        consentSetAds.Invoke(null, new object[] { false });
+        Call("HandleApplicationPause", false);
+
+        Assert.AreEqual(
+            0,
+            adRevenues.Count,
+            "При отзыве согласия на рекламу pending Ad Revenue не отправляется.");
+        Assert.IsTrue(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
+
+        consentSetAds.Invoke(null, new object[] { true });
+
+        Assert.AreEqual(1, adRevenues.Count);
+        Assert.AreEqual(1, adRevenueRequests.Count);
+        Assert.IsFalse(PlayerPrefs.HasKey(AdRevenuePendingStoreKey));
     }
 
     // =========================================================
@@ -877,6 +1270,91 @@ public class AppMetricaAnalyticsIntegrationTests
         Assert.AreEqual(1, IntProperty("TrackedEventCount"));
     }
 
+    [Test]
+    public void SendRawEvent_AcceptedBySdk_ReturnsTrueAndNotifiesObserver()
+    {
+        Assert.IsTrue(
+            InvokeSendRawEvent("game_test_event", null, false));
+        Assert.AreEqual(1, events.Count);
+        Assert.AreEqual("game_test_event", events[0].Key);
+        Assert.AreEqual(1, IntProperty("TrackedEventCount"));
+    }
+
+    [Test]
+    public void SendRawEvent_SdkException_ReturnsFalseAndRecoversAfterSdk()
+    {
+        reportEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) =>
+                throw new InvalidOperationException("sdk event boom")));
+
+        bool result = true;
+
+        Assert.DoesNotThrow(() =>
+        {
+            result = InvokeSendRawEvent(
+                "game_test_event",
+                "{\"value\":1}",
+                false);
+        });
+
+        Assert.IsFalse(result);
+        Assert.AreEqual(0, events.Count);
+        Assert.AreEqual(0, IntProperty("TrackedEventCount"));
+
+        reportEventSenderField.SetValue(null, null);
+
+        Assert.IsTrue(
+            InvokeSendRawEvent("game_test_event", null, false));
+        Assert.AreEqual(1, events.Count);
+        Assert.AreEqual(1, IntProperty("TrackedEventCount"));
+    }
+
+    [Test]
+    public void SendRawEvent_WithoutConsent_ReturnsFalse()
+    {
+        consentSetAnalytics.Invoke(null, new object[] { false });
+
+        Assert.IsFalse(
+            InvokeSendRawEvent("game_test_event", null, false));
+        Assert.AreEqual(0, events.Count);
+        Assert.AreEqual(0, IntProperty("TrackedEventCount"));
+    }
+
+    [Test]
+    public void SendRawEvent_BeforeSdkActivation_ReturnsFalse()
+    {
+        appReset.Invoke(null, null);
+
+        Assert.IsFalse((bool)Property("IsActivated"));
+        Assert.IsFalse(
+            InvokeSendRawEvent("game_test_event", null, false));
+        Assert.AreEqual(0, events.Count);
+        Assert.AreEqual(0, IntProperty("TrackedEventCount"));
+    }
+
+    [Test]
+    public void SendRawEvent_InvalidEventName_ReturnsFalse()
+    {
+        Assert.IsFalse(
+            InvokeSendRawEvent("Bad-Event", null, false));
+        Assert.AreEqual(0, events.Count);
+        Assert.AreEqual(0, IntProperty("TrackedEventCount"));
+    }
+
+    [Test]
+    public void TrackEvent_SdkException_DoesNotEscapeToGameScripts()
+    {
+        reportEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) =>
+                throw new InvalidOperationException("sdk event boom")));
+
+        Assert.DoesNotThrow(() => Track("game_test_event"));
+        Assert.AreEqual(0, Events("game_test_event").Count);
+        Assert.AreEqual(0, IntProperty("TrackedEventCount"));
+    }
+
     // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
@@ -915,6 +1393,8 @@ public class AppMetricaAnalyticsIntegrationTests
         events.Clear();
         revenues.Clear();
         adRevenues.Clear();
+        revenueRequests.Clear();
+        adRevenueRequests.Clear();
     }
 
     private void ResetStatics()
@@ -938,7 +1418,57 @@ public class AppMetricaAnalyticsIntegrationTests
 
         adRevenueObserverField.SetValue(
             null,
-            (Action<string>)(json => adRevenues.Add(json)));
+                (Action<string>)(json => adRevenues.Add(json)));
+    }
+
+    private void SetRevenueSender(Action<string> sender)
+    {
+        reportRevenueSenderField.SetValue(null, sender);
+    }
+
+    private void SetAdRevenueSender(Action<string> sender)
+    {
+        reportAdRevenueSenderField.SetValue(null, sender);
+    }
+
+    private bool InvokeSendRawEvent(
+        string eventName,
+        string jsonValue,
+        bool requireAdsConsent)
+    {
+        MethodInfo method = appType.GetMethod(
+            "SendRawEvent",
+            BindingFlags.Static | BindingFlags.NonPublic);
+
+        Assert.IsNotNull(method, "AppMetricaBootstrap.SendRawEvent не найден.");
+
+        return (bool)method.Invoke(
+            null,
+            new object[]
+            {
+                eventName,
+                jsonValue,
+                requireAdsConsent
+            });
+    }
+
+    /// <summary>
+    /// Имитирует перезапуск приложения: статика и наблюдатели сбрасываются,
+    /// согласие и pending-журналы сохраняются, затем выполняется активация.
+    /// </summary>
+    private void RestartAppKeepPending()
+    {
+        events.Clear();
+        revenues.Clear();
+        adRevenues.Clear();
+        revenueRequests.Clear();
+        adRevenueRequests.Clear();
+
+        consentReset.Invoke(null, null);
+        appReset.Invoke(null, null);
+        InstallObservers();
+        consentInitialize.Invoke(null, null);
+        appActivate.Invoke(null, null);
     }
 
     private bool PurchaseSucceeded(
@@ -1059,6 +1589,9 @@ public class AppMetricaAnalyticsIntegrationTests
                 PurchaseAnalyticsLogic.StablePurchaseKey(PurchaseIds[i]));
         }
 
+        PlayerPrefs.DeleteKey(PurchasePendingStoreKey);
+        PlayerPrefs.DeleteKey(AdRevenuePendingStoreKey);
+        PlayerPrefs.DeleteKey(CompletedAdImpressionsKey);
         PlayerPrefs.Save();
     }
 
