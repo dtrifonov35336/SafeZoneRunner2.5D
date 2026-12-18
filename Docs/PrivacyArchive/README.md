@@ -35,10 +35,10 @@ git show 85a4970:Assets/Resources/Privacy/consent_ads.txt
 
 Документы опубликованы в свободном доступе через GitHub Pages:
 
-- страница со всеми документами: https://dtrifonov35336.github.io/SafeZoneRunner2.5D/
-- политика конфиденциальности: https://dtrifonov35336.github.io/SafeZoneRunner2.5D/privacy_policy.html
-- согласие на аналитику: https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_analytics.html
-- согласие на рекламу: https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_ads.html
+- страница со всеми документами: https://zgamesru.github.io/SafeZoneRunner2.5D/
+- политика конфиденциальности: https://zgamesru.github.io/SafeZoneRunner2.5D/privacy_policy.html
+- согласие на аналитику: https://zgamesru.github.io/SafeZoneRunner2.5D/consent_analytics.html
+- согласие на рекламу: https://zgamesru.github.io/SafeZoneRunner2.5D/consent_ads.html
 
 Публикация выполняется из ветки `gh-pages` (корень репозитория). Тексты
 `*.txt` на странице — точная копия документов из `Assets/Resources/Privacy/`

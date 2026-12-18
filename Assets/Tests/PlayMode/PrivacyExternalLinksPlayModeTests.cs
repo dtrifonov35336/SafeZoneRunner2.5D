@@ -27,13 +27,13 @@ public class PrivacyExternalLinksPlayModeTests
         BindingFlags.NonPublic;
 
     private const string PolicyUrl =
-        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/privacy_policy.html";
+        "https://zgamesru.github.io/SafeZoneRunner2.5D/privacy_policy.html";
 
     private const string AnalyticsUrl =
-        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_analytics.html";
+        "https://zgamesru.github.io/SafeZoneRunner2.5D/consent_analytics.html";
 
     private const string AdsUrl =
-        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_ads.html";
+        "https://zgamesru.github.io/SafeZoneRunner2.5D/consent_ads.html";
 
     private static readonly string[] FirstRunExternalButtons =
     {

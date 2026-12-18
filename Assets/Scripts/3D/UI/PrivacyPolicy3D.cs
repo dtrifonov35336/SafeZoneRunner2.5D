@@ -40,13 +40,13 @@ public class PrivacyPolicy3D : MonoBehaviour
      * открывают эти же опубликованные документы в браузере.
      */
     private const string PolicyPublishedUrl =
-        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/privacy_policy.html";
+        "https://zgamesru.github.io/SafeZoneRunner2.5D/privacy_policy.html";
 
     private const string AnalyticsConsentPublishedUrl =
-        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_analytics.html";
+        "https://zgamesru.github.io/SafeZoneRunner2.5D/consent_analytics.html";
 
     private const string AdsConsentPublishedUrl =
-        "https://dtrifonov35336.github.io/SafeZoneRunner2.5D/consent_ads.html";
+        "https://zgamesru.github.io/SafeZoneRunner2.5D/consent_ads.html";
 
     /*
      * В рабочем режиме null — используется Application.OpenURL.
