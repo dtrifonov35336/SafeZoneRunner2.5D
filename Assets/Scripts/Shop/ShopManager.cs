@@ -74,7 +74,7 @@ public class ShopManager : MonoBehaviour
         BuildPacks();
         UpdateTopCurrencies();
 
-        AppMetricaBootstrap.TrackEvent("shop_opened");
+        AppMetricaBootstrap.TrackShopOpened();
 
         RefreshRewardedCoinsCard();
 
@@ -535,7 +535,33 @@ public class ShopManager : MonoBehaviour
 
         RefreshRewardedCoinsCard();
 
+        int catalogPriceMinor = 0;
+        string catalogCurrency = null;
+        Product catalogProduct;
+
+        if (storeProducts.TryGetValue(pack.id, out catalogProduct) &&
+            catalogProduct != null)
+        {
+            if (catalogProduct.price != null)
+                catalogPriceMinor = catalogProduct.price.value;
+
+            if (catalogProduct.currency != null)
+                catalogCurrency = catalogProduct.currency.value;
+        }
+
         Debug.Log("[Shop] Запускаем оплату: " + pack.id);
+
+        /*
+         * purchase_started отправляется только здесь: после проверки
+         * доступности, каталога и блокировки повторного входа, но до
+         * вызова Purchase. Это ещё не успешная покупка и не Revenue;
+         * price_source=catalog показывает, что цена каталожная.
+         */
+        AppMetricaBootstrap.TrackPurchaseStarted(
+            pack.id,
+            catalogPriceMinor,
+            catalogCurrency,
+            1);
 
         try
         {
@@ -562,6 +588,12 @@ public class ShopManager : MonoBehaviour
                     if (error is
                         RuStorePaymentException.ProductPurchaseCancelled)
                     {
+                        AppMetricaBootstrap.TrackPurchaseCancelled(
+                            pack.id,
+                            catalogPriceMinor,
+                            catalogCurrency,
+                            1);
+
                         Debug.Log(
                             "[Shop] Пользователь отменил оплату."
                         );
@@ -570,6 +602,13 @@ public class ShopManager : MonoBehaviour
                     }
                     else
                     {
+                        AppMetricaBootstrap.TrackPurchaseFailed(
+                            pack.id,
+                            catalogPriceMinor,
+                            catalogCurrency,
+                            1,
+                            AnalyticsValues.ErrorTypePaymentError);
+
                         Debug.LogError(
                             "[Shop] Ошибка оплаты: " + error
                         );
@@ -586,6 +625,13 @@ public class ShopManager : MonoBehaviour
 
                     if (result == null)
                     {
+                        AppMetricaBootstrap.TrackPurchaseFailed(
+                            pack.id,
+                            catalogPriceMinor,
+                            catalogCurrency,
+                            1,
+                            AnalyticsValues.ErrorTypeEmptyResult);
+
                         Debug.LogError(
                             "[Shop] SDK вернул пустой результат покупки."
                         );
@@ -597,10 +643,21 @@ public class ShopManager : MonoBehaviour
                     }
 
                     string purchasedProductId =
-                        result.productId.value;
+                        result.productId != null
+                            ? result.productId.value
+                            : null;
 
-                    if (purchasedProductId != pack.id)
+                    if (string.IsNullOrWhiteSpace(purchasedProductId) ||
+                        purchasedProductId != pack.id ||
+                        FindPack(purchasedProductId) == null)
                     {
+                        AppMetricaBootstrap.TrackPurchaseFailed(
+                            pack.id,
+                            catalogPriceMinor,
+                            catalogCurrency,
+                            1,
+                            AnalyticsValues.ErrorTypeProductMismatch);
+
                         Debug.LogError(
                             "[Shop] ID товара в результате оплаты не совпадает."
                         );
@@ -611,19 +668,54 @@ public class ShopManager : MonoBehaviour
                         return;
                     }
 
+                    if (result.purchaseId == null ||
+                        string.IsNullOrWhiteSpace(result.purchaseId.value))
+                    {
+                        AppMetricaBootstrap.TrackPurchaseFailed(
+                            pack.id,
+                            catalogPriceMinor,
+                            catalogCurrency,
+                            1,
+                            AnalyticsValues.ErrorTypeEmptyResult);
+
+                        Debug.LogError(
+                            "[Shop] SDK вернул пустой идентификатор покупки."
+                        );
+
+                        ShowMessage(
+                            "Не удалось подтвердить результат оплаты."
+                        );
+                        return;
+                    }
+
+                    int quantity = 1;
+
+                    if (result.quantity != null &&
+                        result.quantity.value > 0)
+                    {
+                        quantity = result.quantity.value;
+                    }
+
                     bool granted = GrantPurchaseOnce(
                         purchasedProductId,
                         result.purchaseId,
                         result.sandbox,
-                        result.quantity.value
+                        quantity
                     );
 
                     if (granted)
                     {
-                        UpdateAcknowledgement(
-                            result.purchaseId,
-                            purchasedProductId
-                        );
+                        /*
+                         * Не подтверждаем выдачу в RuStore до попытки
+                         * получить подтверждённую сумму и отправить
+                         * аналитику. Если приложение закроется раньше,
+                         * покупка останется PENDING и будет восстановлена.
+                         */
+                        ResolvePurchaseAnalyticsAndAcknowledge(
+                            result,
+                            pack,
+                            catalogPriceMinor,
+                            catalogCurrency);
                     }
                 },
                 purchaseEventListener: null
@@ -633,6 +725,13 @@ public class ShopManager : MonoBehaviour
         {
             purchaseInProgress = false;
             RefreshBuyButtons();
+
+            AppMetricaBootstrap.TrackPurchaseFailed(
+                pack.id,
+                catalogPriceMinor,
+                catalogCurrency,
+                1,
+                AnalyticsValues.ErrorTypeSdkException);
 
             Debug.LogError(
                 "[Shop] Не удалось запустить покупку: " + exception
@@ -673,20 +772,62 @@ public class ShopManager : MonoBehaviour
                         continue;
 
                     string productId =
-                        purchase.productId.value;
+                        purchase.productId != null
+                            ? purchase.productId.value
+                            : null;
 
-                    if (FindPack(productId) == null)
+                    if (string.IsNullOrWhiteSpace(productId) ||
+                        FindPack(productId) == null ||
+                        purchase.purchaseId == null ||
+                        string.IsNullOrWhiteSpace(
+                            purchase.purchaseId.value))
                         continue;
+
+                    int quantity = 1;
+
+                    if (purchase.quantity != null &&
+                        purchase.quantity.value > 0)
+                    {
+                        quantity = purchase.quantity.value;
+                    }
 
                     bool granted = GrantPurchaseOnce(
                         productId,
                         purchase.purchaseId,
                         purchase.sandbox,
-                        purchase.quantity.value
+                        quantity
                     );
 
                     if (granted)
                     {
+                        /*
+                         * Восстановленная подтверждённая покупка получает
+                         * те же события и Revenue, но только один раз:
+                         * повторный запуск/повторный callback отсекает
+                         * журнал purchaseId в AppMetricaBootstrap.
+                         * Сумма здесь — из ProductPurchase.price/currency.
+                         */
+                        int priceMinor =
+                            purchase.price != null
+                                ? purchase.price.value
+                                : 0;
+
+                        string currency =
+                            purchase.currency != null
+                                ? purchase.currency.value
+                                : null;
+
+                        AppMetricaBootstrap.TrackPurchaseSucceeded(
+                            productId,
+                            productId,
+                            purchase.purchaseId.value,
+                            priceMinor,
+                            currency,
+                            quantity,
+                            purchase.sandbox,
+                            true,
+                            AnalyticsValues.PriceSourcePurchase);
+
                         UpdateAcknowledgement(
                             purchase.purchaseId,
                             productId
@@ -695,6 +836,152 @@ public class ShopManager : MonoBehaviour
                 }
             }
         );
+    }
+
+    /*
+     * Успешный callback RuStore Pay уже подтверждает оплату и товар,
+     * но ProductPurchaseResult не содержит сумму и валюту. Запрашиваем
+     * подтверждённую ProductPurchase через GetPurchase. Выдачу товара
+     * не задерживаем (она уже выполнена выше), а подтверждение выдачи
+     * в RuStore откладываем до попытки отправить аналитику, чтобы при
+     * обрыве приложения транзакция осталась PENDING и была восстановлена.
+     * Если GetPurchase недоступен, используем официальную цену каталога
+     * с явным price_source="catalog"; это документированный fallback.
+     */
+    private void ResolvePurchaseAnalyticsAndAcknowledge(
+        ProductPurchaseResult result,
+        ShopPackData pack,
+        int catalogPriceMinor,
+        string catalogCurrency)
+    {
+        PurchaseId purchaseId = result.purchaseId;
+
+        if (purchaseId == null ||
+            string.IsNullOrWhiteSpace(purchaseId.value))
+        {
+            return;
+        }
+
+        int quantity = 1;
+
+        if (result.quantity != null &&
+            result.quantity.value > 0)
+        {
+            quantity = result.quantity.value;
+        }
+
+        bool resultSandbox = result.sandbox;
+
+        Action reportCatalogFallback = () =>
+        {
+            AppMetricaBootstrap.TrackPurchaseSucceeded(
+                pack.id,
+                pack.id,
+                purchaseId.value,
+                catalogPriceMinor,
+                catalogCurrency,
+                quantity,
+                resultSandbox,
+                true,
+                AnalyticsValues.PriceSourceCatalog);
+
+            UpdateAcknowledgement(purchaseId, pack.id);
+        };
+
+        try
+        {
+            RuStorePayClient.Instance.GetPurchase(
+                purchaseId: purchaseId,
+                onFailure: error =>
+                {
+                    Debug.LogWarning(
+                        "[Shop] Не удалось получить подтверждённые " +
+                        "реквизиты покупки для аналитики: " +
+                        DescribeError(error)
+                    );
+
+                    reportCatalogFallback();
+                },
+                onSuccess: purchase =>
+                {
+                    ProductPurchase confirmed =
+                        purchase as ProductPurchase;
+
+                    if (confirmed == null ||
+                        confirmed.status !=
+                            ProductPurchaseStatus.CONFIRMED ||
+                        confirmed.productId == null ||
+                        confirmed.productId.value != pack.id ||
+                        confirmed.purchaseId == null ||
+                        confirmed.purchaseId.value != purchaseId.value)
+                    {
+                        /*
+                         * Не подтверждаем выдачу и не шлём успех/Revenue:
+                         * покупка останется PENDING и вернётся через
+                         * RestorePendingPurchases после подтверждения.
+                         */
+                        Debug.LogWarning(
+                            "[Shop] Подтверждение покупки ещё не готово " +
+                            "или не совпало с товаром."
+                        );
+                        return;
+                    }
+
+                    int priceMinor =
+                        confirmed.price != null
+                            ? confirmed.price.value
+                            : 0;
+
+                    string currency =
+                        confirmed.currency != null
+                            ? confirmed.currency.value
+                            : null;
+
+                    string priceSource =
+                        AnalyticsValues.PriceSourcePurchase;
+
+                    if (priceMinor <= 0 ||
+                        string.IsNullOrWhiteSpace(currency))
+                    {
+                        priceMinor = catalogPriceMinor;
+                        currency = catalogCurrency;
+                        priceSource =
+                            AnalyticsValues.PriceSourceCatalog;
+                    }
+
+                    int confirmedQuantity = quantity;
+
+                    if (confirmed.quantity != null &&
+                        confirmed.quantity.value > 0)
+                    {
+                        confirmedQuantity =
+                            confirmed.quantity.value;
+                    }
+
+                    AppMetricaBootstrap.TrackPurchaseSucceeded(
+                        pack.id,
+                        confirmed.productId.value,
+                        purchaseId.value,
+                        priceMinor,
+                        currency,
+                        confirmedQuantity,
+                        confirmed.sandbox,
+                        true,
+                        priceSource);
+
+                    UpdateAcknowledgement(purchaseId, pack.id);
+                }
+            );
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Shop] GetPurchase недоступен для аналитики: " +
+                exception.GetType().Name
+            );
+
+            reportCatalogFallback();
+        }
     }
 
     private bool GrantPurchaseOnce(
@@ -1158,10 +1445,14 @@ public class ShopManager : MonoBehaviour
         UpdateTopCurrencies();
         RefreshRewardedCoinsCard();
 
-        AppMetricaBootstrap.TrackEvent(
-            "rewarded_coins_granted",
-            "{\"placement\":\"shop_coins\",\"amount\":500}"
-        );
+        AppMetricaBootstrap.TrackRewardGranted(
+            AnalyticsValues.PlacementShopCoins,
+            AnalyticsValues.RewardTypeCoins,
+            RewardedCoinsAmount);
+
+        AppMetricaBootstrap.TrackRewardedCoinsGranted(
+            RewardedCoinsAmount,
+            AnalyticsValues.PlacementShopCoins);
 
         ShowMessage("Получено 500 монет!");
     }

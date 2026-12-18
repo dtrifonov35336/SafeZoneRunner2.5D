@@ -1,18 +1,30 @@
 using System;
+using System.Collections.Generic;
 using Io.AppMetrica;
 using UnityEngine;
 
 /// <summary>
-/// Инициализация AppMetrica строго после действующего согласия на аналитику.
+/// Единая точка инициализации и отправки аналитики Safe Zone Runner.
 ///
-/// До согласия SDK не активируется: AppMetrica.Activate() не вызывается,
-/// события не отправляются и не буферизуются приложением.
+/// Согласие на аналитику — обязательное условие активации SDK и любой
+/// отправки. Рекламные события и Ad Revenue дополнительно требуют
+/// действующего согласия на рекламу. События не накапливаются в
+/// приложении при отказе: они просто не отправляются.
+///
+/// Автоматические сессии AppMetrica (SessionsAutoTrackingEnabled=false)
+/// отключены из-за невозможности деактивировать SDK и очистить его буфер
+/// при отзыве согласия. Вместо этого жизненным циклом сессий управляет
+/// приложение через официальные AppMetrica.ResumeSession()/PauseSession()
+/// (см. AppMetricaSessionController): это штатные сессии AppMetrica, без
+/// дублирования собственными session_* событиями.
 /// </summary>
-public static class AppMetricaBootstrap
+public static partial class AppMetricaBootstrap
 {
-    // Вставь API-ключ приложения из кабинета AppMetrica.
     private const string ApiKey =
         "4b392429-d750-41c3-9f1d-7c6cf00e4561";
+
+    private const string SessionNumberKey =
+        "SafeZone_AnalyticsSessionNumber";
 
     private static bool isInitialized;
 
@@ -23,29 +35,60 @@ public static class AppMetricaBootstrap
      */
     private static bool startupPhase = true;
 
-    /// <summary>
-    /// Диагностический счётчик успешных активаций AppMetrica.
-    /// Нужен для проверки, что смена согласий не вызывает повторную
-    /// активацию SDK. Не является доказательством сетевого поведения.
-    /// </summary>
+    private static bool sessionActive;
+    private static bool applicationInForeground = true;
+    private static int currentSessionNumber;
+
+    /// <summary>Диагностический счётчик успешных активаций AppMetrica.</summary>
     public static int ActivationCount { get; private set; }
 
     /// <summary>
     /// Диагностический признак намерения приложения отправлять данные.
-    /// Отражает только решение приложения (SetDataSendingEnabled),
-    /// а не фактическое сетевое поведение SDK.
+    /// Отражает только решение приложения, а не сетевое поведение SDK.
     /// </summary>
     public static bool IsSendingEnabled { get; private set; } = true;
 
-    /// <summary>
-    /// true, если AppMetrica уже активирована в этом запуске приложения.
-    /// </summary>
-    public static bool IsActivated => isInitialized;
+    /// <summary>true, если AppMetrica уже активирована в этом запуске.</summary>
+    public static bool IsActivated
+    {
+        get { return isInitialized; }
+    }
 
-    /*
-     * Сброс при отключённом Domain Reload: статическое состояние
-     * не должно переживать перезапуск Play Mode.
-     */
+    /// <summary>
+    /// Диагностический счётчик событий, прошедших проверки согласия.
+    /// Не является доказательством сетевой доставки.
+    /// </summary>
+    public static int TrackedEventCount { get; private set; }
+
+    /// <summary>Диагностический счётчик успешно переданных Revenue.</summary>
+    public static int TrackedRevenueCount { get; private set; }
+
+    /// <summary>Диагностический счётчик успешно переданных Ad Revenue.</summary>
+    public static int TrackedAdRevenueCount { get; private set; }
+
+    /// <summary>Сколько раз приложение запросило старт штатной сессии SDK.</summary>
+    public static int SessionResumeCount { get; private set; }
+
+    /// <summary>Сколько раз приложение запросило паузу штатной сессии SDK.</summary>
+    public static int SessionPauseCount { get; private set; }
+
+    /// <summary>Порядковый номер текущей сессии в пределах установки.</summary>
+    public static int CurrentSessionNumber
+    {
+        get { return currentSessionNumber; }
+    }
+
+    /// <summary>
+    /// Диагностические перехватчики для EditMode/PlayMode тестов и
+    /// Development Build. В Release-сборке не существуют. Значения —
+    /// только факт прохождения гейта и сформированный payload без PII.
+    /// </summary>
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    public static Action<string, string> TestEventObserver;
+    public static Action<string> TestRevenueObserver;
+    public static Action<string> TestAdRevenueObserver;
+#endif
+
     [RuntimeInitializeOnLoadMethod(
         RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStaticState()
@@ -53,15 +96,23 @@ public static class AppMetricaBootstrap
         isInitialized = false;
         ActivationCount = 0;
         TrackedEventCount = 0;
+        TrackedRevenueCount = 0;
+        TrackedAdRevenueCount = 0;
+        SessionResumeCount = 0;
+        SessionPauseCount = 0;
         IsSendingEnabled = true;
         startupPhase = true;
+        sessionActive = false;
+        applicationInForeground = true;
+        currentSessionNumber = 0;
+        ResetAdAnalyticsState();
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        TestEventObserver = null;
+        TestRevenueObserver = null;
+        TestAdRevenueObserver = null;
+#endif
     }
 
-    /*
-     * После загрузки первой сцены любые новые согласия считаются
-     * выданными внутри сессии: стартовое событие game_started для них
-     * не отправляется.
-     */
     [RuntimeInitializeOnLoadMethod(
         RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void EndStartupPhase()
@@ -73,50 +124,34 @@ public static class AppMetricaBootstrap
         RuntimeInitializeLoadType.BeforeSceneLoad)]
     private static void Activate()
     {
-        /*
-         * Гарантируем, что состояние согласия загружено раньше,
-         * чем любой SDK получит управление, независимо от порядка
-         * RuntimeInitializeOnLoadMethod между классами.
-         */
         PrivacyConsent3D.InitializeConsentState();
 
         if (!PrivacyConsent3D.HasAnalyticsConsent)
         {
-            Debug.Log(
-                "[Privacy] AppMetrica initialization blocked");
+            Debug.Log("[Privacy] AppMetrica initialization blocked");
             return;
         }
 
-        /*
-         * Активация на старте приложения: только в этом случае
-         * отправляется контрольное событие game_started.
-         */
         ActivateInternal(duringStartup: true);
     }
 
     /// <summary>
     /// Применяет изменение согласия на аналитику.
     ///
-    /// Относится только к AppMetrica приложения. Встроенная
-    /// AppMetrica-отчётность рекламного SDK Yandex Mobile Ads управляется
-    /// отдельно (AndroidManifest + PrivacyConsent3D) и не включается
-    /// этим согласием.
-    ///
     /// ВАЖНО (AppMetrica Unity SDK 6.10.0):
     ///  * SetDataSendingEnabled(false) отключает только отправку на сервер;
     ///    активированный SDK продолжает локальный сбор/буферизацию данных;
-    ///  * API полной деактивации и очистки буфера событий в SDK нет
-    ///    (есть только ClearAppEnvironment — это не буфер событий);
-    ///  * после повторного включения накопленные события могут быть
-    ///    отправлены. Это ограничение SDK, а не гарантия полной остановки.
-    ///  * собственные события приложения блокируются в TrackEvent
-    ///    проверкой действующего согласия.
+    ///  * API полной деактивации и очистки буфера событий в SDK нет;
+    ///  * после повторного включения накопленные события могут быть отправлены.
+    /// Это ограничение SDK. Поэтому при отказе приложение сразу ставит
+    /// текущую сессию на паузу (PauseSession) и блокирует свои события.
     /// </summary>
     public static void ApplyAnalyticsConsent(bool consent)
     {
         if (!consent)
         {
             IsSendingEnabled = false;
+            PauseSessionIfActive();
 
             if (!isInitialized)
                 return;
@@ -149,10 +184,8 @@ public static class AppMetricaBootstrap
         {
             /*
              * Согласие выдано уже после запуска приложения. SDK
-             * активируется один раз, но стартовое событие game_started
-             * не отправляется: текущий запуск начался без согласия.
-             * Если согласие уже было при запуске (startupPhase),
-             * поведение остаётся прежним — активация на старте.
+             * активируется один раз; стартовое событие game_started
+             * не отправляется, потому что запуск начался без согласия.
              */
             ActivateInternal(duringStartup: startupPhase);
             return;
@@ -177,18 +210,20 @@ public static class AppMetricaBootstrap
             "[Privacy] AppMetrica sending enabled; buffered events " +
             "may be sent (editor stub)");
 #endif
+
+        // Возобновляем штатную сессию, только если приложение на переднем плане.
+        StartSessionIfAllowed();
     }
 
     /// <summary>
     /// Конфигурация активации AppMetrica.
     ///
-    /// Все перечисленные параметры существуют в AppMetrica Unity SDK
-    /// 6.10.0 (класс AppMetricaConfig). Они применяются только в момент
-    /// первой активации; после активации сессии, crash-отчёты,
-    /// app-open и revenue-автотрекинг публичным API не переключаются.
-    ///
-    /// Автоматический сбор установки/базовых технических сведений
-    /// полностью отключить нельзя — SDK обрабатывает их при активации.
+    /// Все auto-флаги намеренно выключены. Причина не только в минимизации
+    /// автосбора: у SDK 6.10.0 нет публичной деактивации и очистки буфера,
+    /// поэтому автоматические сессии/автотрекинг продолжали бы собираться
+    /// после отзыва согласия. Штатные сессии при этом ведутся вручную через
+    /// ResumeSession()/PauseSession(), а Revenue и Ad Revenue передаются
+    /// явными вызовами только после соответствующих подтверждений.
     /// </summary>
     private static AppMetricaConfig BuildConfig()
     {
@@ -212,8 +247,7 @@ public static class AppMetricaBootstrap
 
         if (!PrivacyConsent3D.HasAnalyticsConsent)
         {
-            Debug.Log(
-                "[Privacy] AppMetrica initialization blocked");
+            Debug.Log("[Privacy] AppMetrica initialization blocked");
             return;
         }
 
@@ -235,15 +269,9 @@ public static class AppMetricaBootstrap
             ActivationCount++;
             IsSendingEnabled = true;
 
-            /*
-             * game_started отправляется только при активации на старте
-             * приложения. При активации после выдачи согласия внутри
-             * сессии стартовое событие не отправляется, чтобы не
-             * создавать событие, которого не было.
-             */
             if (duringStartup)
             {
-                AppMetrica.ReportEvent("game_started");
+                AppMetrica.ReportEvent(AnalyticsEvents.GameStarted);
             }
             else
             {
@@ -252,9 +280,9 @@ public static class AppMetricaBootstrap
                     "current session; game_started is not reported");
             }
 
+            StartSessionIfAllowed();
+
 #if DEVELOPMENT_BUILD
-            // Для тестовой сборки — отправить накопленные события
-            // сразу, чтобы быстрее проверить интеграцию.
             AppMetrica.SendEventsBuffer();
 #endif
 
@@ -275,6 +303,7 @@ public static class AppMetricaBootstrap
         isInitialized = true;
         ActivationCount++;
         IsSendingEnabled = true;
+        StartSessionIfAllowed();
 
         Debug.Log(
             "[Privacy] AppMetrica initialized with minimal " +
@@ -285,51 +314,228 @@ public static class AppMetricaBootstrap
 #endif
     }
 
+    // =========================================================
+    // ШТАТНЫЕ СЕССИИ APPMETRICA (РУЧНОЙ ЖИЗНЕННЫЙ ЦИКЛ)
+    // =========================================================
+
     /// <summary>
-    /// Диагностический счётчик событий, прошедших проверки согласия.
-    /// Не является доказательством сетевой доставки и не заменяет
-    /// проверку на устройстве.
+    /// Вызывается Android-контроллером жизненного цикла при уходе в фон
+    /// или возврате в приложение. В Editor доступен тестам напрямую.
     /// </summary>
-    public static int TrackedEventCount { get; private set; }
+    public static void HandleApplicationPause(bool paused)
+    {
+        applicationInForeground = !paused;
+
+        if (paused)
+            PauseSessionIfActive();
+        else
+            StartSessionIfAllowed();
+    }
+
+    /// <summary>Завершение приложения: закрываем штатную сессию SDK.</summary>
+    public static void HandleApplicationQuit()
+    {
+        PauseSessionIfActive();
+    }
+
+    private static bool StartSessionIfAllowed()
+    {
+        if (sessionActive ||
+            !isInitialized ||
+            !IsSendingEnabled ||
+            !applicationInForeground ||
+            !PrivacyConsent3D.HasAnalyticsConsent)
+        {
+            return false;
+        }
+
+        int nextNumber =
+            Math.Max(
+                0,
+                PlayerPrefs.GetInt(SessionNumberKey, 0)) + 1;
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            AppMetrica.ResumeSession();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError(
+                "[Privacy] Failed to resume AppMetrica session: " +
+                exception);
+            return false;
+        }
+#endif
+
+        sessionActive = true;
+        currentSessionNumber = nextNumber;
+        SessionResumeCount++;
+
+        PlayerPrefs.SetInt(SessionNumberKey, nextNumber);
+        PlayerPrefs.Save();
+
+        DebugLog("[Analytics] session resumed (#" + nextNumber + ")");
+        return true;
+    }
+
+    private static bool PauseSessionIfActive()
+    {
+        if (!sessionActive)
+            return false;
+
+        sessionActive = false;
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            AppMetrica.PauseSession();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError(
+                "[Privacy] Failed to pause AppMetrica session: " +
+                exception);
+        }
+#endif
+
+        SessionPauseCount++;
+        DebugLog("[Analytics] session paused");
+        return true;
+    }
+
+    // =========================================================
+    // ЕДИНАЯ ТОЧКА ОТПРАВКИ
+    // =========================================================
 
     public static void TrackEvent(string eventName)
     {
-        if (!isInitialized ||
-            !IsSendingEnabled ||
-            !PrivacyConsent3D.HasAnalyticsConsent ||
-            string.IsNullOrWhiteSpace(eventName))
-        {
-            return;
-        }
-
-        TrackedEventCount++;
-
-#if UNITY_ANDROID && !UNITY_EDITOR
-        AppMetrica.ReportEvent(eventName);
-#endif
+        SendRawEvent(eventName, null, requireAdsConsent: false);
     }
 
     public static void TrackEvent(
         string eventName,
         string jsonValue)
     {
-        if (!isInitialized ||
-            !IsSendingEnabled ||
-            !PrivacyConsent3D.HasAnalyticsConsent ||
-            string.IsNullOrWhiteSpace(eventName))
-        {
-            return;
-        }
+        SendRawEvent(eventName, jsonValue, requireAdsConsent: false);
+    }
+
+    /// <summary>
+    /// Отправляет типизированное игровое событие. Требует только согласие
+    /// на аналитику.
+    /// </summary>
+    public static bool SendGameEvent(
+        string eventName,
+        AnalyticsPayload payload)
+    {
+        return SendPayloadEvent(
+            eventName,
+            payload,
+            requireAdsConsent: false);
+    }
+
+    /// <summary>Общий гейт: аналитика + (для рекламных событий) реклама.</summary>
+    public static bool CanSendAnalytics(bool requireAdsConsent)
+    {
+        return isInitialized &&
+            IsSendingEnabled &&
+            PrivacyConsent3D.HasAnalyticsConsent &&
+            (!requireAdsConsent || PrivacyConsent3D.HasAdsConsent);
+    }
+
+    private static bool SendPayloadEvent(
+        string eventName,
+        AnalyticsPayload payload,
+        bool requireAdsConsent)
+    {
+        string json = payload == null ? null : payload.ToJson();
+        return SendRawEvent(eventName, json, requireAdsConsent);
+    }
+
+    private static bool SendRawEvent(
+        string eventName,
+        string jsonValue,
+        bool requireAdsConsent)
+    {
+        if (!CanSendAnalytics(requireAdsConsent))
+            return false;
+
+        if (!IsValidEventName(eventName))
+            return false;
 
         TrackedEventCount++;
 
+        string payload = string.IsNullOrWhiteSpace(jsonValue)
+            ? null
+            : jsonValue;
+
 #if UNITY_ANDROID && !UNITY_EDITOR
-        AppMetrica.ReportEvent(
-            eventName,
-            string.IsNullOrWhiteSpace(jsonValue)
-                ? "{}"
-                : jsonValue
-        );
+        try
+        {
+            if (payload == null)
+                AppMetrica.ReportEvent(eventName);
+            else
+                AppMetrica.ReportEvent(eventName, payload);
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] AppMetrica.ReportEvent failed for " +
+                eventName + ": " + exception.GetType().Name);
+        }
+#endif
+
+        NotifyEventObserver(eventName, payload ?? "{}");
+        DebugLog(
+            "[Analytics] " + eventName + " " + (payload ?? "{}"));
+        return true;
+    }
+
+    private static bool IsValidEventName(string eventName)
+    {
+        if (string.IsNullOrEmpty(eventName) || eventName.Length > 80)
+            return false;
+
+        for (int i = 0; i < eventName.Length; i++)
+        {
+            char c = eventName[i];
+            bool valid =
+                (c >= 'a' && c <= 'z') ||
+                (c >= '0' && c <= '9') ||
+                c == '_';
+
+            if (!valid)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void NotifyEventObserver(
+        string eventName,
+        string json)
+    {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        try
+        {
+            Action<string, string> observer = TestEventObserver;
+
+            if (observer != null)
+                observer(eventName, json);
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[Analytics] Event observer failed: " +
+                exception.GetType().Name);
+        }
+#endif
+    }
+
+    private static void DebugLog(string message)
+    {
+#if DEVELOPMENT_BUILD || UNITY_EDITOR
+        Debug.Log(message);
 #endif
     }
 }

@@ -142,6 +142,8 @@ public class PauseManager : MonoBehaviour
 
     public void Restart()
     {
+        RunAnalyticsTracker.FinishAbandoned();
+
         Time.timeScale = 1f;
 
 #if UNITY_EDITOR
@@ -154,6 +156,8 @@ public class PauseManager : MonoBehaviour
 
     public void GoToMenu()
     {
+        RunAnalyticsTracker.FinishAbandoned();
+
         Time.timeScale = 1f;
 
 #if UNITY_EDITOR

@@ -140,6 +140,10 @@ public static class FreeDiamondReward3D
                 amount
             );
 
+            RunAnalyticsTracker.RecordCrystals(
+                amount,
+                AnalyticsValues.SourceDistanceReward);
+
             Debug.Log(
                 $"[Diamonds] +{amount} ({message}). " +
                 $"HUD = {HUDManager.Instance.GetDiamonds()}"

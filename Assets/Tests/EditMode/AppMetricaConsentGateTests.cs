@@ -396,7 +396,7 @@ public class AppMetricaConsentGateTests
     // =========================================================
 
     [Test]
-    public void PurchaseAndRevenueCalls_AreAbsentFromScripts()
+    public void RevenueApis_AreCalledOnlyFromConsentGatedBootstrap()
     {
         string scriptsRoot = Path.Combine(
             Directory.GetCurrentDirectory(),
@@ -412,15 +412,47 @@ public class AppMetricaConsentGateTests
 
         Assert.IsNotEmpty(files);
 
+        string commerceBootstrap = Path.Combine(
+            scriptsRoot,
+            "Analytics",
+            "AppMetricaBootstrap.Commerce.cs");
+
+        string adsBootstrap = Path.Combine(
+            scriptsRoot,
+            "Analytics",
+            "AppMetricaBootstrap.Ads.cs");
+
+        Assert.IsTrue(File.Exists(commerceBootstrap));
+        Assert.IsTrue(File.Exists(adsBootstrap));
+
         foreach (string file in files)
         {
             string source = File.ReadAllText(file);
             string name = Path.GetFileName(file);
 
-            StringAssert.DoesNotContain(
-                "AppMetrica.ReportRevenue",
-                source,
-                name + ": выручка не должна отправляться вручную.");
+            if (!string.Equals(
+                    file,
+                    commerceBootstrap,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                StringAssert.DoesNotContain(
+                    "AppMetrica.ReportRevenue",
+                    source,
+                    name + ": Revenue допустим только в " +
+                    "AppMetricaBootstrap.Commerce.cs.");
+            }
+
+            if (!string.Equals(
+                    file,
+                    adsBootstrap,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                StringAssert.DoesNotContain(
+                    "AppMetrica.ReportAdRevenue",
+                    source,
+                    name + ": Ad Revenue допустим только в " +
+                    "AppMetricaBootstrap.Ads.cs.");
+            }
 
             StringAssert.DoesNotContain(
                 "AppMetrica.ReportECommerce",
@@ -432,10 +464,40 @@ public class AppMetricaConsentGateTests
                 source,
                 name + ": e-commerce события не отправляются.");
         }
+
+        string commerce = File.ReadAllText(commerceBootstrap);
+
+        StringAssert.Contains(
+            "AppMetrica.ReportRevenue",
+            commerce,
+            "Коммерческая аналитика должна использовать официальный Revenue API.");
+        StringAssert.Contains(
+            "CanSendAnalytics",
+            commerce,
+            "Revenue должен проходить общий гейт согласия.");
+        StringAssert.Contains(
+            "SafeZone_AnalyticsPurchaseSuccess_",
+            commerce,
+            "Успешная покупка и Revenue должны иметь журнал идемпотентности.");
+        StringAssert.Contains(
+            "sandbox",
+            commerce,
+            "Sandbox-платежи должны исключаться из реальной выручки.");
+
+        string ads = File.ReadAllText(adsBootstrap);
+
+        StringAssert.Contains(
+            "AppMetrica.ReportAdRevenue",
+            ads,
+            "Ad Revenue должен использовать официальный Ad Revenue API.");
+        StringAssert.Contains(
+            "requireAdsConsent: true",
+            ads,
+            "Рекламная аналитика должна требовать согласие на рекламу.");
     }
 
     [Test]
-    public void ShopManager_DoesNotSendPurchaseEvents()
+    public void ShopManager_PurchaseAnalytics_UsesConsentGatedBootstrapOnly()
     {
         string path = Path.Combine(
             Directory.GetCurrentDirectory(),
@@ -446,20 +508,48 @@ public class AppMetricaConsentGateTests
 
         Assert.IsTrue(File.Exists(path));
 
-        string[] lines = File.ReadAllLines(path);
+        string source = File.ReadAllText(path);
 
-        foreach (string line in lines)
-        {
-            if (!line.Contains("AppMetricaBootstrap.TrackEvent"))
-                continue;
+        /*
+         * Новая политика: события покупок обязательны, но ShopManager
+         * не может обращаться к AppMetrica/Revenue напрямую и обходить
+         * единый гейт согласия. Он вызывает только типизированные методы
+         * AppMetricaBootstrap.
+         */
+        StringAssert.DoesNotContain(
+            "AppMetrica.ReportRevenue",
+            source,
+            "ShopManager не должен вызывать Revenue API напрямую.");
+        StringAssert.DoesNotContain(
+            "AppMetrica.ReportAdRevenue",
+            source);
+        StringAssert.DoesNotContain(
+            "AppMetrica.ReportEvent",
+            source);
+        StringAssert.DoesNotContain(
+            "AppMetricaBootstrap.TrackEvent",
+            source,
+            "Покупки должны идти через типизированные методы Bootstrap.");
 
-            string lower = line.ToLowerInvariant();
-
-            StringAssert.DoesNotContain("purchase", lower);
-            StringAssert.DoesNotContain("price", lower);
-            StringAssert.DoesNotContain("revenue", lower);
-            StringAssert.DoesNotContain("sku", lower);
-        }
+        StringAssert.Contains(
+            "AppMetricaBootstrap.TrackPurchaseStarted",
+            source);
+        StringAssert.Contains(
+            "AppMetricaBootstrap.TrackPurchaseSucceeded",
+            source);
+        StringAssert.Contains(
+            "AppMetricaBootstrap.TrackPurchaseFailed",
+            source);
+        StringAssert.Contains(
+            "AppMetricaBootstrap.TrackPurchaseCancelled",
+            source);
+        StringAssert.Contains(
+            "GetPurchase",
+            source,
+            "Подтверждённая сумма должна запрашиваться у RuStore.");
+        StringAssert.Contains(
+            "PriceSourcePurchase",
+            source);
     }
 
     // =========================================================

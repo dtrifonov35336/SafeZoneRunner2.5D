@@ -276,10 +276,29 @@ public class HangarManager : MonoBehaviour
         PlayerPrefs.SetInt(levelKey, newLevel);
         PlayerPrefs.Save();
 
-        AppMetricaBootstrap.TrackEvent(
-            "upgrade_purchased",
-            $"{{\"upgrade_type\":\"hangar\",\"upgrade_id\":\"{data.id}\",\"character_id\":\"{charId}\",\"stage\":{newStages},\"level\":{newLevel},\"coins_spent\":{price}}}"
-        );
+        string gameMode =
+            PlayerPrefs.GetInt("RunMode_Infinite", 0) == 1
+                ? AnalyticsValues.GameModeInfinite
+                : AnalyticsValues.GameModeShelter;
+
+        string purchaseSource =
+            PlayerPrefs.GetInt(
+                "SafeZoneUpgradeTutorialPending", 0) == 1
+                ? AnalyticsValues.PurchaseSourceTutorial
+                : AnalyticsValues.PurchaseSourceMainMenu;
+
+        RunAnalyticsTracker.RecordUpgradePurchased();
+
+        AppMetricaBootstrap.TrackUpgradePurchased(
+            "hangar",
+            data.id,
+            charId,
+            newLevel,
+            newStages,
+            "coins",
+            price,
+            gameMode,
+            purchaseSource);
 
         BuildList();
         UpdateTopCurrencies();

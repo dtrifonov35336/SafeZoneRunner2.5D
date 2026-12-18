@@ -210,6 +210,14 @@ public class AgeGateUiPlayModeTests
         DestroyOverlays();
         DestroyManager();
 
+        /*
+         * Изолируем тест от сохранённого в Editor согласия: иначе
+         * consentInitialize в SetUp активирует AppMetrica до того, как
+         * тест выберет Minor, и счётчик активаций станет 1. TearDown
+         * восстановит исходные PlayerPrefs.
+         */
+        ClearPrefs();
+
         if (EventSystem.current == null)
         {
             eventSystemGo = new GameObject("EventSystem_AgeTest");

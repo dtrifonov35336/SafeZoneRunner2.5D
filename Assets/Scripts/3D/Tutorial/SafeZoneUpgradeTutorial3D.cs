@@ -1866,6 +1866,9 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
         PlayerPrefs.Save();
 
+        AppMetricaBootstrap.TrackTutorialCompleted(
+            AnalyticsValues.TutorialTypeUpgrade);
+
         RestoreSelectables();
 
         DestroyOverlay();
@@ -1990,6 +1993,9 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
         PlayerPrefs.Save();
 
+        AppMetricaBootstrap.TrackTutorialCompleted(
+            AnalyticsValues.TutorialTypeUpgrade);
+
         Debug.Log(
             "[UpgradeTutorial] Снаряжение и Ангар завершены. Запускаем обучение главного меню."
         );
@@ -2030,6 +2036,9 @@ public class SafeZoneUpgradeTutorial3D : MonoBehaviour
 
         RestoreSelectables();
         DestroyOverlay();
+
+        AppMetricaBootstrap.TrackTutorialSkipped(
+            AnalyticsValues.TutorialTypeUpgrade);
 
         SafeZoneTutorialSelection3D.OnMainMenuTrainingSkipped();
 

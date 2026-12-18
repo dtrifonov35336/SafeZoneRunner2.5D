@@ -388,6 +388,10 @@ public class ChaseManager : MonoBehaviour
                 .CommitDiamondsToTotal();
         }
 
+        // Поражение фиксируем только после окончания окна возрождения
+        // (ReviveManager.ReturnToMenu) либо при закрытии приложения.
+        RunAnalyticsTracker.NotifyDefeat();
+
         if (gameOverPanel != null)
         {
             gameOverPanel.SetActive(
@@ -452,6 +456,9 @@ public class ChaseManager : MonoBehaviour
             HUDManager.Instance
                 .CommitDiamondsToTotal();
         }
+
+        // Победа окончательна: один run_finished на забег.
+        RunAnalyticsTracker.FinishVictory();
 
         if (gameWinPanel != null)
         {

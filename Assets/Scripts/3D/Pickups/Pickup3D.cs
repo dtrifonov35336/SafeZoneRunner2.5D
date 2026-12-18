@@ -44,6 +44,9 @@ public class Pickup3D : MonoBehaviour
                     );
 
                     HUDManager.Instance.AddCoins(finalAmount);
+                    RunAnalyticsTracker.RecordCoins(
+                        finalAmount,
+                        AnalyticsValues.SourcePickup);
 
                     if (RunModeChallengeManager3D.Instance != null)
                     {
@@ -77,6 +80,9 @@ public class Pickup3D : MonoBehaviour
             case Pickup3DType.Diamond:
                 {
                     HUDManager.Instance.AddDiamonds(amount);
+                    RunAnalyticsTracker.RecordCrystals(
+                        amount,
+                        AnalyticsValues.SourcePickup);
                     break;
                 }
         }

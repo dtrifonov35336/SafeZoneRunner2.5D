@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 
 public class RunManager : MonoBehaviour
@@ -94,17 +95,29 @@ public class RunManager : MonoBehaviour
         // Применяем сезонное оформление окружения (обычный/зима/весна).
         SeasonManager3D.ApplyScene();
 
-        string analyticsMode = infiniteRun
-            ? "infinite"
-            : "shelter";
+        /*
+         * Начинаем накопление статистики забега сразу, но run_started
+         * отправляем через кадр: к этому моменту SafeZoneTutorialManager3D
+         * уже успел запустить обучение, если оно включено. Обучающий забег
+         * не учитывается как обычный (иначе первый запуск давал бы два
+         * run_started и осиротевший tutorial-забег).
+         */
+        RunAnalyticsTracker.BeginRun(this);
+        StartCoroutine(ConfirmRunAnalyticsAfterTutorialCheck());
+    }
 
-        string analyticsCharacter =
-            ProfileManager.GetSelectedCharacterId();
+    private IEnumerator ConfirmRunAnalyticsAfterTutorialCheck()
+    {
+        yield return null;
 
-        AppMetricaBootstrap.TrackEvent(
-            "run_started",
-            $"{{\"mode\":\"{analyticsMode}\",\"character_id\":\"{analyticsCharacter}\"}}"
-        );
+        if (SafeZoneTutorialManager3D.Instance != null &&
+            SafeZoneTutorialManager3D.Instance.IsRunning)
+        {
+            RunAnalyticsTracker.SuppressAsTutorial();
+            yield break;
+        }
+
+        RunAnalyticsTracker.ConfirmRunStarted();
     }
 
     private void Update()

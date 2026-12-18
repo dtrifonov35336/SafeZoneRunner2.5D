@@ -2823,10 +2823,8 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
 
         SafeZoneTutorialSelection3D.OnMainMenuTrainingCompleted();
 
-        AppMetricaBootstrap.TrackEvent(
-            "tutorial_completed",
-            "{\"tutorial_id\":\"main_menu\"}"
-        );
+        AppMetricaBootstrap.TrackTutorialCompleted(
+            AnalyticsValues.TutorialTypeMainMenu);
 
         DestroyOverlay();
 
@@ -3011,10 +3009,8 @@ public class SafeZoneMainMenuTutorial3D : MonoBehaviour
         PlayerPrefs.DeleteKey(STARTED_KEY);
         PlayerPrefs.Save();
 
-        AppMetricaBootstrap.TrackEvent(
-            "tutorial_skipped",
-            "{\"tutorial_id\":\"main_menu\"}"
-        );
+        AppMetricaBootstrap.TrackTutorialSkipped(
+            AnalyticsValues.TutorialTypeMainMenu);
 
         Debug.Log("[MainMenuTutorial] Обучение пропущено.");
     }

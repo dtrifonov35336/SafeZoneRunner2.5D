@@ -126,10 +126,14 @@ public class ReviveManager : MonoBehaviour
         if (!active || revived || waitingForAd)
             return;
 
-        AppMetricaBootstrap.TrackEvent(
-            "revive_attempted",
-            "{\"method\":\"ad\"}"
-        );
+        int reviveIndex = RunAnalyticsTracker.NextReviveIndex;
+        string gameMode = RunAnalyticsTracker.CurrentGameMode;
+
+        AppMetricaBootstrap.TrackReviveAttempted(
+            AnalyticsValues.ReviveMethodAd,
+            0,
+            reviveIndex,
+            gameMode);
 
         if (RewardedAdsManager3D.Instance == null)
         {
@@ -140,10 +144,10 @@ public class ReviveManager : MonoBehaviour
                 );
             }
 
-            AppMetricaBootstrap.TrackEvent(
-                "rewarded_ad_failed",
-                "{\"placement\":\"revive\",\"stage\":\"manager_missing\"}"
-            );
+            AppMetricaBootstrap.TrackRewardedAdFailed(
+                AnalyticsValues.PlacementRevive,
+                AnalyticsValues.ErrorTypeManagerMissing,
+                AnalyticsValues.ErrorTypeManagerMissing);
 
             return;
         }
@@ -155,11 +159,6 @@ public class ReviveManager : MonoBehaviour
         if (reviveAdButton != null)
             reviveAdButton.interactable = false;
 
-        AppMetricaBootstrap.TrackEvent(
-            "rewarded_ad_requested",
-            "{\"placement\":\"revive\"}"
-        );
-
         RewardedAdsManager3D.Instance.ShowRewardedAd(
             onRewarded: () =>
             {
@@ -168,10 +167,7 @@ public class ReviveManager : MonoBehaviour
 
                 waitingForAd = false;
 
-                AppMetricaBootstrap.TrackEvent(
-                    "reward_granted",
-                    "{\"placement\":\"revive\"}"
-                );
+                RunAnalyticsTracker.RecordRevive();
 
                 DoRevive(
                     reviveHealthAd,
@@ -179,6 +175,11 @@ public class ReviveManager : MonoBehaviour
                     "ad",
                     0
                 );
+
+                AppMetricaBootstrap.TrackRewardGranted(
+                    AnalyticsValues.PlacementRevive,
+                    AnalyticsValues.RewardTypeRevive,
+                    1);
             },
             onFailed: error =>
             {
@@ -216,10 +217,14 @@ public class ReviveManager : MonoBehaviour
             return;
         }
 
-        AppMetricaBootstrap.TrackEvent(
-            "revive_attempted",
-            $"{{\"method\":\"crystals\",\"cost\":{revivePriceGems}}}"
-        );
+        int reviveIndex = RunAnalyticsTracker.NextReviveIndex;
+        string gameMode = RunAnalyticsTracker.CurrentGameMode;
+
+        AppMetricaBootstrap.TrackReviveAttempted(
+            AnalyticsValues.ReviveMethodCrystals,
+            revivePriceGems,
+            reviveIndex,
+            gameMode);
 
         // Защита от повторного нажатия: ставим флаг до оплаты,
         // чтобы повторный клик не списал алмазы дважды.
@@ -229,10 +234,12 @@ public class ReviveManager : MonoBehaviour
         {
             revived = false;
 
-            AppMetricaBootstrap.TrackEvent(
-                "revive_failed",
-                "{\"method\":\"crystals\",\"reason\":\"insufficient_balance\"}"
-            );
+            AppMetricaBootstrap.TrackReviveFailed(
+                AnalyticsValues.ReviveMethodCrystals,
+                AnalyticsValues.ErrorTypeInsufficientBalance,
+                revivePriceGems,
+                reviveIndex,
+                gameMode);
 
             if (ToastNotification.Instance != null)
             {
@@ -243,6 +250,8 @@ public class ReviveManager : MonoBehaviour
 
             return;
         }
+
+        RunAnalyticsTracker.RecordRevive();
 
         DoRevive(
             reviveHealthGems,
@@ -368,10 +377,11 @@ public class ReviveManager : MonoBehaviour
             ChaseManager.Instance.ResumeAfterRevive();
         }
 
-        AppMetricaBootstrap.TrackEvent(
-            "revive_completed",
-            $"{{\"method\":\"{reviveMethod}\",\"crystals_spent\":{crystalsSpent}}}"
-        );
+        AppMetricaBootstrap.TrackReviveCompleted(
+            reviveMethod,
+            crystalsSpent,
+            RunAnalyticsTracker.RevivesUsed,
+            RunAnalyticsTracker.CurrentGameMode);
 
         if (ToastNotification.Instance != null)
         {
@@ -391,6 +401,13 @@ public class ReviveManager : MonoBehaviour
         timer = 0f;
 
         Time.timeScale = 1f;
+
+        /*
+         * Таймер возрождения истёк: забег окончательно проигран.
+         * Именно здесь (а не в ResultsManager.Show) фиксируется поражение,
+         * поэтому возрождение не создаёт лишний run_finished.
+         */
+        RunAnalyticsTracker.FinishDefeat();
 
         SceneManager.LoadScene(
             menuSceneName

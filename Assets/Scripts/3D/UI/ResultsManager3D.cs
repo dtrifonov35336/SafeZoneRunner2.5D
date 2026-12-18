@@ -210,20 +210,12 @@ public class ResultsManager : MonoBehaviour
                 HUDManager.Instance.GetMissedRescued();
         }
 
-        string analyticsMode = IsInfiniteRun()
-            ? "infinite"
-            : "shelter";
-
-        string analyticsResult = victory
-            ? "victory"
-            : "defeat";
-
-        int analyticsDistance = Mathf.RoundToInt(distance);
-
-        AppMetricaBootstrap.TrackEvent(
-            "run_finished",
-            $"{{\"mode\":\"{analyticsMode}\",\"result\":\"{analyticsResult}\",\"distance_m\":{analyticsDistance},\"coins\":{coins},\"rescued\":{rescued},\"missed\":{missed}}}"
-        );
+        /*
+         * run_finished больше не отправляется из UI-показа результатов:
+         * победа фиксируется в ChaseManager.TriggerVictory, поражение —
+         * после окончания окна возрождения, досрочный выход — в PauseManager.
+         * Это гарантирует один run_finished на забег даже после revive.
+         */
 
         if (distanceValue != null)
         {
@@ -348,6 +340,14 @@ public class ResultsManager : MonoBehaviour
         if (reviveManager != null)
         {
             reviveManager.StartCountdown();
+        }
+        else
+        {
+            /*
+             * Без окна возрождения поражение окончательно сразу.
+             * Защитный путь для сцен без ReviveManager.
+             */
+            RunAnalyticsTracker.FinishDefeat();
         }
     }
 

@@ -1753,10 +1753,8 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
 
         PlayerPrefs.Save();
 
-        AppMetricaBootstrap.TrackEvent(
-            "tutorial_completed",
-            "{\"tutorial_id\":\"run\"}"
-        );
+        AppMetricaBootstrap.TrackTutorialCompleted(
+            AnalyticsValues.TutorialTypeRun);
 
         HideHint();
 
@@ -2884,10 +2882,8 @@ public class SafeZoneTutorialManager3D : MonoBehaviour
 
         PlayerPrefs.Save();
 
-        AppMetricaBootstrap.TrackEvent(
-            "tutorial_skipped",
-            "{\"tutorial_id\":\"run\"}"
-        );
+        AppMetricaBootstrap.TrackTutorialSkipped(
+            AnalyticsValues.TutorialTypeRun);
     }
 
     public static void SkipTutorialFromStartMenu()

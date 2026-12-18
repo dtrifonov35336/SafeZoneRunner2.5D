@@ -57,6 +57,16 @@ public class RewardedAdsManager3D : MonoBehaviour
     private bool rewardBlockedByConsent;
 
     /*
+     * Идентификатор попытки показа для дедупликации impression/Ad Revenue.
+     * Увеличивается только перед реальным Show(); ключ = попытка + placement.
+     */
+    private int showAttemptId;
+
+    // Последние подтверждённые SDK параметры награды для dismissed/rewarded.
+    private string lastRewardType;
+    private int lastRewardAmount;
+
+    /*
      * Сколько ждать подтверждения закрытия рекламы после отзыва согласия.
      * По истечении срока показ НЕ считается завершённым: менеджер
      * переходит в безопасное аварийное состояние.
@@ -368,9 +378,10 @@ public class RewardedAdsManager3D : MonoBehaviour
         rewardCallback = null;
         failureCallback = null;
 
-        TrackAdEvent(
-            "rewarded_ad_failed",
-            PlacementPayload("\"stage\":\"unconfirmed\""));
+        AppMetricaBootstrap.TrackRewardedAdFailed(
+            currentPlacement,
+            "unconfirmed",
+            AnalyticsValues.ErrorTypeTimeout);
 
         Debug.LogWarning(
             "[RewardedAds] Ad close not confirmed; emergency state: " +
@@ -421,6 +432,9 @@ public class RewardedAdsManager3D : MonoBehaviour
         Debug.Log("[RewardedAds] Начинаем загрузку рекламы.");
         Debug.Log(
             "[RewardedAds] ID рекламного блока: " + rewardedAdUnitId);
+
+        AppMetricaBootstrap.TrackRewardedAdRequested(
+            AnalyticsValues.PlacementPreload);
 
         /*
          * В callback передаётся номер поколения. Поздний ответ старого
@@ -511,10 +525,8 @@ public class RewardedAdsManager3D : MonoBehaviour
 
         if (!HasConfiguredAdUnit)
         {
-            TrackAdEvent(
-                "rewarded_ad_not_configured",
-                PlacementPayload()
-            );
+            AppMetricaBootstrap.TrackRewardedAdNotConfigured(
+                currentPlacement);
 
             onFailed?.Invoke(
                 "Реклама временно недоступна."
@@ -525,10 +537,8 @@ public class RewardedAdsManager3D : MonoBehaviour
 
         if (rewardedAd == null)
         {
-            TrackAdEvent(
-                "rewarded_ad_unavailable",
-                PlacementPayload()
-            );
+            AppMetricaBootstrap.TrackRewardedAdUnavailable(
+                currentPlacement);
 
             onFailed?.Invoke(
                 "Реклама ещё не загрузилась. Попробуйте снова."
@@ -548,13 +558,14 @@ public class RewardedAdsManager3D : MonoBehaviour
         showUnresolved = false;
         attemptNotified = false;
         isShowing = true;
+        showAttemptId++;
+        lastRewardType = null;
+        lastRewardAmount = 0;
 
         SubscribeToAdEvents();
 
-        TrackAdEvent(
-            "rewarded_ad_show_requested",
-            PlacementPayload()
-        );
+        AppMetricaBootstrap.TrackRewardedAdShowRequested(
+            currentPlacement);
 
         try
         {
@@ -571,7 +582,8 @@ public class RewardedAdsManager3D : MonoBehaviour
             rewardEarned = false;
 
             FinishAdAttempt(
-                "Не удалось показать рекламу."
+                "Не удалось показать рекламу.",
+                AnalyticsValues.ErrorTypeShowException
             );
 
             return false;
@@ -644,10 +656,8 @@ public class RewardedAdsManager3D : MonoBehaviour
 
         Debug.Log("[RewardedAds] Реклама загружена.");
 
-        TrackAdEvent(
-            "rewarded_ad_loaded",
-            PlacementPayload()
-        );
+        AppMetricaBootstrap.TrackRewardedAdLoaded(
+            AnalyticsValues.PlacementPreload);
     }
 
     private void HandleAdFailedToLoad(
@@ -670,10 +680,10 @@ public class RewardedAdsManager3D : MonoBehaviour
             (args != null ? args.Message : "unknown")
         );
 
-        TrackAdEvent(
-            "rewarded_ad_failed",
-            PlacementPayload("\"stage\":\"load\"")
-        );
+        AppMetricaBootstrap.TrackRewardedAdFailed(
+            AnalyticsValues.PlacementPreload,
+            "load",
+            AnalyticsValues.ErrorTypeLoadFailed);
 
         // Не запускаем бесконечные попытки загрузки.
         // Повторную загрузку можно инициировать позднее.
@@ -709,28 +719,32 @@ public class RewardedAdsManager3D : MonoBehaviour
     {
         Debug.Log("[RewardedAds] Реклама показана.");
 
-        TrackAdEvent(
-            "rewarded_ad_shown",
-            PlacementPayload()
-        );
+        AppMetricaBootstrap.TrackRewardedAdShown(
+            currentPlacement);
     }
 
     private void HandleAdClicked(object sender, EventArgs args)
     {
-        TrackAdEvent(
-            "rewarded_ad_clicked",
-            PlacementPayload()
-        );
+        AppMetricaBootstrap.TrackRewardedAdClicked(
+            currentPlacement);
     }
 
     private void HandleAdImpression(
         object sender,
         ImpressionData impressionData)
     {
-        TrackAdEvent(
-            "rewarded_ad_impression",
-            PlacementPayload()
-        );
+        string rawData = impressionData != null
+            ? impressionData.rawData
+            : null;
+
+        string attemptKey =
+            showAttemptId + ":" + currentPlacement;
+
+        AppMetricaBootstrap.TrackRewardedAdImpression(
+            rawData,
+            currentPlacement,
+            rewardedAdUnitId,
+            attemptKey);
     }
 
     private void HandleRewarded(object sender, Reward args)
@@ -758,21 +772,40 @@ public class RewardedAdsManager3D : MonoBehaviour
         }
 
         rewardEarned = true;
+        lastRewardType = args != null ? args.type : null;
+        lastRewardAmount = args != null ? args.amount : 0;
 
         Debug.Log(
             "[RewardedAds] SDK подтвердил награду: " +
-            args.type + ", количество: " + args.amount
+            lastRewardType + ", количество: " + lastRewardAmount
         );
 
-        TrackAdEvent(
-            "rewarded_ad_completed",
-            PlacementPayload()
-        );
+        AppMetricaBootstrap.TrackRewardedAdCompleted(
+            currentPlacement,
+            lastRewardType,
+            lastRewardAmount);
     }
 
     private void HandleAdDismissed(object sender, EventArgs args)
     {
         string failureMessage;
+
+        bool rewardedForAnalytics =
+            isShowing &&
+            rewardEarned &&
+            !rewardBlockedByConsent &&
+            !showUnresolved &&
+            !attemptNotified &&
+            PrivacyConsent3D.HasAdsConsent;
+
+        if (isShowing)
+        {
+            AppMetricaBootstrap.TrackRewardedAdDismissed(
+                currentPlacement,
+                rewardedForAnalytics,
+                lastRewardType,
+                lastRewardAmount);
+        }
 
         if (rewardBlockedByConsent ||
             !PrivacyConsent3D.HasAdsConsent)
@@ -810,11 +843,13 @@ public class RewardedAdsManager3D : MonoBehaviour
         rewardEarned = false;
 
         FinishAdAttempt(
-            "Не удалось показать рекламу."
-        );
+            "Не удалось показать рекламу.",
+            AnalyticsValues.ErrorTypeShowFailed);
     }
 
-    private void FinishAdAttempt(string failureMessage)
+    private void FinishAdAttempt(
+        string failureMessage,
+        string errorType = null)
     {
         if (!isShowing)
             return;
@@ -870,10 +905,18 @@ public class RewardedAdsManager3D : MonoBehaviour
         }
         else if (!alreadyNotified)
         {
-            TrackAdEvent(
-                "rewarded_ad_failed",
-                PlacementPayload("\"stage\":\"show\"")
-            );
+            /*
+             * Обычное закрытие без reward — это rewarded_ad_dismissed
+             * с rewarded=false, а не ошибка показа. rewarded_ad_failed
+             * отправляется только при настоящей ошибке (errorType != null).
+             */
+            if (!string.IsNullOrWhiteSpace(errorType))
+            {
+                AppMetricaBootstrap.TrackRewardedAdFailed(
+                    currentPlacement,
+                    "show",
+                    errorType);
+            }
 
             failure?.Invoke(
                 string.IsNullOrWhiteSpace(failureMessage)

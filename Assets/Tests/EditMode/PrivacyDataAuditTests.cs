@@ -2,14 +2,14 @@ using System.IO;
 using NUnit.Framework;
 
 /// <summary>
-/// Статический аудит источников: данные о покупках RuStore не должны
-/// отправляться в AppMetrica, а рекламные события должны проходить
-/// через единый гейт RewardedAdsManager3D.TrackAdEvent.
+/// Статический аудит источников: покупки RuStore не должны обходить
+/// типизированный гейт AppMetricaBootstrap и передавать сырые платёжные
+/// данные; рекламные события должны проходить через единый гейт.
 /// </summary>
 public class PrivacyDataAuditTests
 {
     [Test]
-    public void Shop_DoesNotSendPurchaseDataToAppMetrica()
+    public void Shop_PurchaseAnalytics_DoesNotSendRawPaymentData()
     {
         string path = Path.Combine(
             Directory.GetCurrentDirectory(),
@@ -25,7 +25,30 @@ public class PrivacyDataAuditTests
         StringAssert.DoesNotContain(
             "inapp_purchase_",
             source,
-            "События покупок не должны передаваться в AppMetrica.");
+            "Устаревшие негейтированные purchase-события не возвращаются.");
+        StringAssert.DoesNotContain(
+            "AppMetrica.ReportRevenue",
+            source,
+            "ShopManager не должен обходить гейт AppMetricaBootstrap.");
+        StringAssert.DoesNotContain(
+            "AppMetrica.ReportEvent",
+            source);
+        StringAssert.Contains(
+            "AppMetricaBootstrap.TrackPurchaseSucceeded",
+            source,
+            "Успешная покупка должна идти через типизированный гейт.");
+        StringAssert.Contains(
+            "AnalyticsValues.PriceSourcePurchase",
+            source,
+            "Подтверждённая сумма должна маркироваться price_source=purchase.");
+        StringAssert.Contains(
+            "AnalyticsValues.PriceSourceCatalog",
+            source,
+            "Каталожный fallback должен явно маркироваться price_source=catalog.");
+        StringAssert.Contains(
+            "GetPurchase",
+            source,
+            "Должна запрашиваться подтверждённая сумма покупки.");
     }
 
     [Test]

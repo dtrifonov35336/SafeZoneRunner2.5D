@@ -790,10 +790,9 @@ public class DailyLoginUI3D : MonoBehaviour
 
         PlayerPrefs.Save();
 
-        AppMetricaBootstrap.TrackEvent(
-            "daily_reward_claimed",
-            $"{{\"day\":{day + 1},\"coins\":{reward}}}"
-        );
+        AppMetricaBootstrap.TrackDailyRewardClaimed(
+            reward,
+            day + 1);
 
         if (
             AudioManager3D.Instance != null

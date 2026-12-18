@@ -91,6 +91,11 @@ public class RewardedAdsConsentPlayModeTests
     private PropertyInfo appTrackedCount;
     private PropertyInfo appActivationCount;
     private FieldInfo appIsInitialized;
+    private FieldInfo appEventObserverField;
+    private FieldInfo appAdRevenueObserverField;
+
+    private List<KeyValuePair<string, string>> analyticsEvents;
+    private List<string> analyticsAdRevenues;
     private PropertyInfo consentHasAnalytics;
     private PropertyInfo consentHasAds;
     private MethodInfo consentSetAdsConsent;
@@ -239,6 +244,14 @@ public class RewardedAdsConsentPlayModeTests
             BindingFlags.Static |
             BindingFlags.NonPublic);
 
+        appEventObserverField = appMetricaType.GetField(
+            "TestEventObserver",
+            StaticFlags);
+
+        appAdRevenueObserverField = appMetricaType.GetField(
+            "TestAdRevenueObserver",
+            StaticFlags);
+
         mShowRewardedAd = managerType.GetMethod(
             "ShowRewardedAd",
             InstanceFlags,
@@ -267,6 +280,8 @@ public class RewardedAdsConsentPlayModeTests
         Assert.IsNotNull(consentSetAdsConsent);
         Assert.IsNotNull(appActivationCount);
         Assert.IsNotNull(appIsInitialized);
+        Assert.IsNotNull(appEventObserverField);
+        Assert.IsNotNull(appAdRevenueObserverField);
         Assert.IsNotNull(mShowRewardedAd);
 
         SavePrefs();
@@ -304,6 +319,8 @@ public class RewardedAdsConsentPlayModeTests
 
         manager = null;
         managerGo = null;
+
+        EndAnalyticsCapture();
 
         RestorePrefs();
         ReloadConsent();
@@ -1057,6 +1074,172 @@ public class RewardedAdsConsentPlayModeTests
     }
 
     // =========================================================
+    // 12. НОВАЯ РЕКЛАМНАЯ АНАЛИТИКА (Play Mode, через callback-и)
+    // =========================================================
+
+    [UnityTest]
+    public IEnumerator Analytics_DismissWithoutReward_EmitsDismissedOnly()
+    {
+        StartAnalyticsCapture();
+        SetField("isShowing", true);
+        SetField("currentPlacement", "shop_coins");
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(0, successCalls);
+        Assert.AreEqual(1, failureCalls);
+
+        List<string> dismissed = Analytics("rewarded_ad_dismissed");
+        Assert.AreEqual(1, dismissed.Count);
+        StringAssert.Contains("\"rewarded\":false", dismissed[0]);
+        StringAssert.Contains(
+            "\"placement\":\"shop_coins\"",
+            dismissed[0]);
+        StringAssert.Contains("\"ad_network\":\"yandex\"", dismissed[0]);
+        StringAssert.Contains("\"ad_format\":\"rewarded\"", dismissed[0]);
+
+        Assert.AreEqual(0, Analytics("rewarded_ad_completed").Count);
+        Assert.AreEqual(
+            0,
+            Analytics("rewarded_ad_failed").Count,
+            "Обычное закрытие без награды — не ошибка показа.");
+
+        EndAnalyticsCapture();
+    }
+
+    [UnityTest]
+    public IEnumerator Analytics_RewardAndDismiss_EmitsCompletedAndRewardedDismissedOnce()
+    {
+        StartAnalyticsCapture();
+        SetField("isShowing", true);
+        SetField("currentPlacement", "revive");
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+
+        InvokeRewarded();
+        InvokeRewarded();
+        InvokeDismissed();
+        yield return null;
+
+        Assert.AreEqual(1, successCalls);
+        Assert.AreEqual(0, failureCalls);
+
+        List<string> completed = Analytics("rewarded_ad_completed");
+        Assert.AreEqual(1, completed.Count);
+        StringAssert.Contains("\"reward_type\":\"coins\"", completed[0]);
+        StringAssert.Contains("\"reward_amount\":1", completed[0]);
+        StringAssert.Contains("\"placement\":\"revive\"", completed[0]);
+
+        List<string> dismissed = Analytics("rewarded_ad_dismissed");
+        Assert.AreEqual(1, dismissed.Count);
+        StringAssert.Contains("\"rewarded\":true", dismissed[0]);
+        StringAssert.Contains("\"reward_type\":\"coins\"", dismissed[0]);
+        StringAssert.Contains("\"reward_amount\":1", dismissed[0]);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [UnityTest]
+    public IEnumerator Analytics_Impression_EmitsAdRevenueOncePerAttempt()
+    {
+        StartAnalyticsCapture();
+        SetField("isShowing", true);
+        SetField("currentPlacement", "revive");
+
+        string raw =
+            "{\"ad_unit_id\":\"R-M-20283523-1\"," +
+            "\"adType\":\"rewarded\",\"currency\":\"RUB\"," +
+            "\"revenue\":\"0.123456\",\"revenueUSD\":\"0.0013\"," +
+            "\"precision\":\"estimated\"," +
+            "\"network\":{\"name\":\"yandex\",\"ad_unit_id\":\"net-1\"}}";
+
+        InvokeImpression(raw);
+        InvokeImpression(raw);
+        yield return null;
+
+        Assert.AreEqual(1, Analytics("rewarded_ad_impression").Count);
+        Assert.AreEqual(1, analyticsAdRevenues.Count);
+        StringAssert.Contains(
+            "\"revenue\":\"0.123456\"",
+            analyticsAdRevenues[0]);
+        StringAssert.Contains(
+            "\"currency\":\"RUB\"",
+            analyticsAdRevenues[0]);
+        StringAssert.Contains(
+            "\"ad_network\":\"yandex\"",
+            analyticsAdRevenues[0]);
+        StringAssert.Contains(
+            "\"placement\":\"revive\"",
+            analyticsAdRevenues[0]);
+        StringAssert.Contains(
+            "\"precision\":\"estimated\"",
+            analyticsAdRevenues[0]);
+
+        EndAnalyticsCapture();
+    }
+
+    [UnityTest]
+    public IEnumerator Analytics_Impression_BlockedAfterAdsConsentRevoke()
+    {
+        StartAnalyticsCapture();
+        SetField("isShowing", true);
+        SetField("currentPlacement", "revive");
+
+        SetAdsConsent(false);
+        CallConsent(false);
+
+        int before = (int)appTrackedCount.GetValue(null);
+
+        string raw =
+            "{\"currency\":\"RUB\",\"revenue\":\"1.0\"," +
+            "\"precision\":\"publisher_defined\"}";
+
+        InvokeImpression(raw);
+        yield return null;
+
+        Assert.AreEqual(0, Analytics("rewarded_ad_impression").Count);
+        Assert.AreEqual(0, analyticsAdRevenues.Count);
+        Assert.AreEqual(
+            before,
+            (int)appTrackedCount.GetValue(null),
+            "Без согласия на рекламу счётчик событий не меняется.");
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void Analytics_LoadFailure_IsSanitizedAndHasErrorType()
+    {
+        StartAnalyticsCapture();
+        SetField("isShowing", false);
+        SetField("isLoading", true);
+        fLoadGeneration.SetValue(manager, 5);
+
+        InvokeFailedToLoad(
+            "secret-contact user@example.com raw SDK message",
+            5);
+
+        List<string> failed = Analytics("rewarded_ad_failed");
+        Assert.AreEqual(1, failed.Count);
+        StringAssert.Contains("\"placement\":\"preload\"", failed[0]);
+        StringAssert.Contains("\"stage\":\"load\"", failed[0]);
+        StringAssert.Contains(
+            "\"error_type\":\"load_failed\"",
+            failed[0]);
+        StringAssert.Contains("\"ad_network\":\"yandex\"", failed[0]);
+        StringAssert.Contains("\"ad_format\":\"rewarded\"", failed[0]);
+        StringAssert.DoesNotContain("secret-contact", failed[0]);
+        StringAssert.DoesNotContain("user@example.com", failed[0]);
+        StringAssert.DoesNotContain("error_code", failed[0]);
+
+        EndAnalyticsCapture();
+    }
+
+    // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
 
@@ -1098,6 +1281,70 @@ public class RewardedAdsConsentPlayModeTests
         mHandleRewarded.Invoke(
             manager,
             new[] { (object)null, reward });
+    }
+
+    private void InvokeImpression(string rawData)
+    {
+        MethodInfo method = managerType.GetMethod(
+            "HandleAdImpression",
+            InstanceFlags);
+
+        Assert.IsNotNull(method);
+
+        Type dataType = method.GetParameters()[1].ParameterType;
+        object data = Activator.CreateInstance(
+            dataType,
+            new object[] { rawData });
+
+        method.Invoke(
+            manager,
+            new object[] { null, data });
+    }
+
+    private void StartAnalyticsCapture()
+    {
+        analyticsEvents =
+            new List<KeyValuePair<string, string>>();
+        analyticsAdRevenues = new List<string>();
+
+        appEventObserverField.SetValue(
+            null,
+            (Action<string, string>)((name, json) =>
+                analyticsEvents.Add(
+                    new KeyValuePair<string, string>(name, json))));
+
+        appAdRevenueObserverField.SetValue(
+            null,
+            (Action<string>)(json =>
+                analyticsAdRevenues.Add(json)));
+    }
+
+    private void EndAnalyticsCapture()
+    {
+        if (appEventObserverField != null)
+            appEventObserverField.SetValue(null, null);
+
+        if (appAdRevenueObserverField != null)
+            appAdRevenueObserverField.SetValue(null, null);
+
+        analyticsEvents = null;
+        analyticsAdRevenues = null;
+    }
+
+    private List<string> Analytics(string name)
+    {
+        List<string> result = new List<string>();
+
+        if (analyticsEvents == null)
+            return result;
+
+        for (int i = 0; i < analyticsEvents.Count; i++)
+        {
+            if (analyticsEvents[i].Key == name)
+                result.Add(analyticsEvents[i].Value);
+        }
+
+        return result;
     }
 
     private void InvokeDismissed()

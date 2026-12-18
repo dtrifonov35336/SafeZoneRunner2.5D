@@ -87,6 +87,7 @@ public class RescuedPerson : MonoBehaviour
             if (HUDManager.Instance != null)
             {
                 HUDManager.Instance.RegisterMissedRescue();
+                RunAnalyticsTracker.RecordPersonLost();
             }
 
             Destroy(gameObject);
@@ -130,6 +131,15 @@ public class RescuedPerson : MonoBehaviour
         if (HUDManager.Instance != null)
         {
             gained = HUDManager.Instance.GetCoins() - coinsBefore;
+
+            RunAnalyticsTracker.RecordRescued(1);
+
+            if (gained > 0)
+            {
+                RunAnalyticsTracker.RecordCoins(
+                    gained,
+                    AnalyticsValues.SourceRescue);
+            }
         }
 
         if (ToastNotification.Instance != null)

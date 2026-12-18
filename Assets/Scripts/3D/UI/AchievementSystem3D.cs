@@ -345,6 +345,17 @@ public static class AchievementSystem3D
 
         PlayerPrefs.Save();
 
+        string analyticsCategory =
+            achievement.mode == AchievementMode3D.Infinite
+                ? "infinite"
+                : "shelter";
+
+        AppMetricaBootstrap.TrackAchievementUnlocked(
+            achievement.id,
+            analyticsCategory,
+            "coins",
+            achievement.reward);
+
         GrantMasteryDiamonds(id);
 
         if (
@@ -398,6 +409,17 @@ public static class AchievementSystem3D
         );
 
         PlayerPrefs.Save();
+
+        string analyticsCategory =
+            achievement.mode == AchievementMode3D.Infinite
+                ? "infinite"
+                : "shelter";
+
+        AppMetricaBootstrap.TrackAchievementClaimed(
+            achievement.id,
+            analyticsCategory,
+            "coins",
+            achievement.reward);
 
         // =====================================================
         // ЗВУК ПОЛУЧЕНИЯ НАГРАДЫ
