@@ -82,6 +82,11 @@ public class RewardedAdsConsentPlayModeTests
     private FieldInfo fLoadGeneration;
     private FieldInfo fRewardedAd;
     private FieldInfo fLoadClock;
+    private FieldInfo fRewardedAdLoader;
+    private FieldInfo fAdsInitialized;
+    private FieldInfo fEditorEmulateNativeLoad;
+    private FieldInfo fEditorInitializeAdsSystemHook;
+    private FieldInfo fEditorStartLoadHook;
 
     private MethodInfo mOnConsent;
     private MethodInfo mHandleRewarded;
@@ -176,6 +181,12 @@ public class RewardedAdsConsentPlayModeTests
         fLoadGeneration = Field("loadGeneration");
         fRewardedAd = Field("rewardedAd");
         fLoadClock = Field("loadClock");
+        fRewardedAdLoader = Field("rewardedAdLoader");
+        fAdsInitialized = Field("adsInitialized");
+        fEditorEmulateNativeLoad = Field("editorEmulateNativeLoad");
+        fEditorInitializeAdsSystemHook =
+            Field("editorInitializeAdsSystemHook");
+        fEditorStartLoadHook = Field("editorStartLoadHook");
 
         Assert.IsNotNull(fIsShowing);
         Assert.IsNotNull(fShowUnresolved);
@@ -186,6 +197,11 @@ public class RewardedAdsConsentPlayModeTests
         Assert.IsNotNull(fLoadGeneration);
         Assert.IsNotNull(fRewardedAd);
         Assert.IsNotNull(fLoadClock);
+        Assert.IsNotNull(fRewardedAdLoader);
+        Assert.IsNotNull(fAdsInitialized);
+        Assert.IsNotNull(fEditorEmulateNativeLoad);
+        Assert.IsNotNull(fEditorInitializeAdsSystemHook);
+        Assert.IsNotNull(fEditorStartLoadHook);
 
         mOnConsent = managerType.GetMethod(
             "OnAdsConsentChanged", InstanceFlags);
@@ -1672,6 +1688,398 @@ public class RewardedAdsConsentPlayModeTests
     }
 
     // =========================================================
+    // 14. ОШИБКИ ЗАПУСКА ЗАГРУЗКИ (LOADER/ID/INIT/СИНХРОННОЕ ИСКЛЮЧЕНИЕ)
+    // =========================================================
+
+    [Test]
+    public void NativeLoad_MissingLoaderAfterInitialize_RegistersFailureOnce()
+    {
+        double now = 100d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        SetEditorInitializeHook(() =>
+        {
+            /*
+             * Имитируем инициализацию, которая завершилась без создания
+             * загрузчика: это должно стать ошибкой текущей попытки.
+             */
+            SetField("adsInitialized", true);
+        });
+        StartAnalyticsCapture();
+
+        Load("startup", "preload");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_requested").Count);
+
+        List<string> failed = Analytics("rewarded_ad_load_failed");
+        Assert.AreEqual(1, failed.Count);
+        StringAssert.Contains("\"placement\":\"preload\"", failed[0]);
+        StringAssert.Contains("\"load_trigger\":\"startup\"", failed[0]);
+        StringAssert.Contains("\"attempt_number\":1", failed[0]);
+        StringAssert.Contains("\"cooldown_seconds\":30", failed[0]);
+        StringAssert.Contains("\"is_loaded\":false", failed[0]);
+        StringAssert.Contains("\"error_type\":\"load_failed\"", failed[0]);
+        StringAssert.Contains(
+            "\"ad_unit_id\":\"R-M-20283523-1\"",
+            failed[0]);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        /*
+         * Повторное нажатие во время кулдауна не запускает новую
+         * попытку и не регистрирует ещё одну ошибку/событие.
+         */
+        Load("revive_retry", "revive");
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(0, Analytics("rewarded_ad_requested").Count);
+
+        now += 29.9d;
+        Load("revive_retry", "revive");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(1, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(0, Analytics("rewarded_ad_requested").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_InitializeThrows_RegistersFailureOnce()
+    {
+        double now = 50d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        SetEditorInitializeHook(() =>
+            throw new InvalidOperationException("init boom"));
+        StartAnalyticsCapture();
+
+        LogAssert.Expect(
+            LogType.Error,
+            "[RewardedAds] Не удалось инициализировать рекламный SDK: " +
+            "InvalidOperationException");
+
+        Load("consent_granted", "preload");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_requested").Count);
+
+        List<string> failed = Analytics("rewarded_ad_load_failed");
+        Assert.AreEqual(1, failed.Count);
+        StringAssert.Contains("\"placement\":\"preload\"", failed[0]);
+        StringAssert.Contains(
+            "\"load_trigger\":\"consent_granted\"",
+            failed[0]);
+        StringAssert.Contains("\"attempt_number\":1", failed[0]);
+        StringAssert.Contains("\"cooldown_seconds\":30", failed[0]);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [TestCase("")]
+    [TestCase("   ")]
+    [TestCase("invalid")]
+    [TestCase("bad id")]
+    public void NativeLoad_InvalidAdUnitId_RegistersFailureOnce(
+        string invalidAdUnitId)
+    {
+        double now = 70d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        InstallInitializedFakeLoader();
+        SetField("rewardedAdUnitId", invalidAdUnitId);
+        StartAnalyticsCapture();
+
+        LogAssert.Expect(
+            LogType.Error,
+            "[RewardedAds] Не задан или некорректен ID рекламного блока.");
+
+        Load("shop_retry", "shop_coins");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_requested").Count);
+
+        List<string> failed = Analytics("rewarded_ad_load_failed");
+        Assert.AreEqual(1, failed.Count);
+        StringAssert.Contains("\"placement\":\"shop_coins\"", failed[0]);
+        StringAssert.Contains("\"load_trigger\":\"shop_retry\"", failed[0]);
+        StringAssert.Contains("\"attempt_number\":1", failed[0]);
+        StringAssert.Contains("\"cooldown_seconds\":30", failed[0]);
+        StringAssert.Contains("\"is_loaded\":false", failed[0]);
+        StringAssert.DoesNotContain("\"ad_unit_id\"", failed[0]);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        Load("shop_retry", "shop_coins");
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_SynchronousLoadException_RegistersFailureOnce()
+    {
+        double now = 10d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        InstallInitializedFakeLoader();
+        SetEditorStartLoadHook(() =>
+            throw new InvalidOperationException("sync load boom"));
+        StartAnalyticsCapture();
+
+        LogAssert.Expect(
+            LogType.Error,
+            "[RewardedAds] Синхронная ошибка запуска загрузки рекламы: " +
+            "InvalidOperationException");
+
+        Load("revive_retry", "revive");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+
+        List<string> failed = Analytics("rewarded_ad_load_failed");
+        Assert.AreEqual(1, failed.Count);
+        StringAssert.Contains("\"placement\":\"revive\"", failed[0]);
+        StringAssert.Contains("\"load_trigger\":\"revive_retry\"", failed[0]);
+        StringAssert.Contains("\"attempt_number\":1", failed[0]);
+        StringAssert.Contains("\"cooldown_seconds\":30", failed[0]);
+        StringAssert.Contains(
+            "\"ad_unit_id\":\"R-M-20283523-1\"",
+            failed[0]);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+        Assert.AreEqual(0, Analytics("rewarded_ad_loaded").Count);
+
+        Load("shop_retry", "shop_coins");
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+
+        /*
+         * Поздний callback того же поколения после синхронного
+         * исключения не регистрирует вторую ошибку.
+         */
+        InvokeFailedToLoad(
+            "late callback after sync exception",
+            (int)fLoadGeneration.GetValue(manager));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_SynchronousCallbackThenException_DoesNotDoubleRegister()
+    {
+        double now = 20d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        InstallInitializedFakeLoader();
+        StartAnalyticsCapture();
+
+        SetEditorStartLoadHook(() =>
+        {
+            /*
+             * SDK успел синхронно вызвать onFailed, а затем LoadAd бросил
+             * исключение. Вторая регистрация той же ошибки недопустима.
+             */
+            InvokeFailedToLoad(
+                "sync callback failure",
+                (int)fLoadGeneration.GetValue(manager));
+            throw new InvalidOperationException("after sync callback");
+        });
+
+        Load("startup", "preload");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_DuplicateFailureCallbacks_RegisterOnce()
+    {
+        double now = 30d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        InstallInitializedFakeLoader();
+        SetEditorStartLoadHook(() => { });
+        StartAnalyticsCapture();
+
+        Load("startup", "preload");
+        int generation = (int)fLoadGeneration.GetValue(manager);
+
+        InvokeFailedToLoad("first failure", generation);
+        InvokeFailedToLoad("second failure", generation);
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        /*
+         * Поздний OnAdLoaded того же поколения после ошибки тоже
+         * игнорируется и не заменяет состояние на «готово».
+         */
+        object lateAd = CreateFakeAd();
+        mHandleAdLoaded.Invoke(
+            manager,
+            new[] { lateAd, (object)generation });
+
+        Assert.IsNull(fRewardedAd.GetValue(manager));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_loaded").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_RepeatWhileActiveAndConsentRevoke_NoBackoff()
+    {
+        double now = 40d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        InstallInitializedFakeLoader();
+        SetEditorStartLoadHook(() => { });
+        StartAnalyticsCapture();
+
+        Load("startup", "preload");
+        int generation = (int)fLoadGeneration.GetValue(manager);
+
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+
+        Load("revive_retry", "revive");
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_load_failed").Count);
+
+        SetAdsConsent(false);
+        CallConsent(false);
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_load_failed").Count);
+
+        /*
+         * Поздний callback отменённой загрузки не должен превращать
+         * отзыв согласия в ошибку загрузки или backoff.
+         */
+        InvokeFailedToLoad("late failure after revoke", generation);
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_load_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_SynchronousExceptionAfterConsentRevoke_NoBackoff()
+    {
+        double now = 45d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        InstallInitializedFakeLoader();
+        StartAnalyticsCapture();
+
+        SetEditorStartLoadHook(() =>
+        {
+            SetAdsConsent(false);
+            CallConsent(false);
+            throw new InvalidOperationException("cancelled by revoke");
+        });
+
+        Load("revive_retry", "revive");
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void NativeLoad_SuccessAfterFailure_ResetsBackoffAndCooldown()
+    {
+        double now = 100d;
+        SetLoadClock(() => now);
+        EnableNativeLoadEmulation();
+        SetField("adsInitialized", true);
+        SetField("rewardedAdLoader", null);
+        StartAnalyticsCapture();
+
+        Load("startup", "preload");
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(0, Analytics("rewarded_ad_requested").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+
+        now += 30d;
+        InstallInitializedFakeLoader();
+        SetEditorStartLoadHook(() => { });
+        Load("revive_retry", "revive");
+
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        StringAssert.Contains(
+            "\"load_trigger\":\"revive_retry\"",
+            Analytics("rewarded_ad_requested")[0]);
+        StringAssert.Contains(
+            "\"attempt_number\":2",
+            Analytics("rewarded_ad_requested")[0]);
+
+        int generation = (int)fLoadGeneration.GetValue(manager);
+        object ad = CreateFakeAd();
+        mHandleAdLoaded.Invoke(
+            manager,
+            new[] { ad, (object)generation });
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.IsNotNull(fRewardedAd.GetValue(manager));
+        Assert.AreEqual(
+            0,
+            IntManagerProperty("ConsecutiveLoadFailures"),
+            "Успешная загрузка должна сбрасывать счётчик ошибок.");
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_loaded").Count);
+        StringAssert.Contains(
+            "\"load_trigger\":\"revive_retry\"",
+            Analytics("rewarded_ad_loaded")[0]);
+        StringAssert.Contains(
+            "\"placement\":\"revive\"",
+            Analytics("rewarded_ad_loaded")[0]);
+        StringAssert.Contains(
+            "\"attempt_number\":2",
+            Analytics("rewarded_ad_loaded")[0]);
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    // =========================================================
     // ВСПОМОГАТЕЛЬНОЕ
     // =========================================================
 
@@ -1789,6 +2197,36 @@ public class RewardedAdsConsentPlayModeTests
     private void SetLoadClock(Func<double> clock)
     {
         fLoadClock.SetValue(manager, clock);
+    }
+
+    private void EnableNativeLoadEmulation()
+    {
+        SetField("editorEmulateNativeLoad", true);
+        SetField("adsInitialized", false);
+        SetField("rewardedAdLoader", null);
+        SetField("rewardedAdUnitId", "R-M-20283523-1");
+        fEditorInitializeAdsSystemHook.SetValue(manager, null);
+        fEditorStartLoadHook.SetValue(manager, null);
+    }
+
+    private void SetEditorInitializeHook(Action hook)
+    {
+        fEditorInitializeAdsSystemHook.SetValue(manager, hook);
+    }
+
+    private void SetEditorStartLoadHook(Action hook)
+    {
+        fEditorStartLoadHook.SetValue(manager, hook);
+    }
+
+    private void InstallInitializedFakeLoader()
+    {
+        object loader =
+            System.Runtime.Serialization.FormatterServices
+                .GetUninitializedObject(fRewardedAdLoader.FieldType);
+
+        SetField("adsInitialized", true);
+        fRewardedAdLoader.SetValue(manager, loader);
     }
 
     private int IntManagerProperty(string name)

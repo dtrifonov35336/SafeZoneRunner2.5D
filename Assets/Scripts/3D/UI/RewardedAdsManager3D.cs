@@ -62,6 +62,19 @@ public class RewardedAdsManager3D : MonoBehaviour
 
     private Func<double> loadClock;
     private bool isDestroyed;
+    private bool isLoadAttemptResolved;
+
+#if UNITY_EDITOR
+    /*
+     * Тестовые швы Editor для нативной ветки запуска загрузки. В
+     * Android-сборке они не компилируются, поэтому не влияют на реальный
+     * поток. Позволяют воспроизвести отсутствие загрузчика, ошибку
+     * инициализации и синхронное исключение LoadAd без нативного SDK.
+     */
+    private bool editorEmulateNativeLoad;
+    private Action editorInitializeAdsSystemHook;
+    private Action editorStartLoadHook;
+#endif
 
     #pragma warning disable 0414
     private bool isLoading;
@@ -108,7 +121,7 @@ public class RewardedAdsManager3D : MonoBehaviour
     private Action<string> failureCallback;
 
     private bool HasConfiguredAdUnit =>
-        !string.IsNullOrWhiteSpace(rewardedAdUnitId);
+        RewardedAdLoadRules.IsValidAdUnitId(rewardedAdUnitId);
 
     public bool IsRewardedAdLoading => isLoading;
     public bool IsRewardedAdReady => rewardedAd != null;
@@ -207,18 +220,7 @@ public class RewardedAdsManager3D : MonoBehaviour
         PrivacyConsent3D.InitializeConsentState();
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-
-        if (!HasConfiguredAdUnit)
-        {
-            Debug.LogError(
-                "[RewardedAds] Не задан реальный ID рекламного блока. " +
-                "Укажите ID из консоли Яндекс Рекламы."
-            );
-
-            return;
-        }
-
-        if (IsDemoAdUnit)
+        if (HasConfiguredAdUnit && IsDemoAdUnit)
         {
             Debug.LogWarning(
                 "[RewardedAds] Используется демо-блок Yandex " +
@@ -234,7 +236,11 @@ public class RewardedAdsManager3D : MonoBehaviour
             return;
         }
 
-        InitializeAdsSystem();
+        /*
+         * Инициализация и проверка ID выполняются внутри LoadRewardedAd:
+         * ошибка инициализации или отсутствие загрузчика должны стать
+         * ошибкой текущей попытки загрузки, а не исключением из Awake.
+         */
         LoadRewardedAd(
             AnalyticsValues.LoadTriggerStartup,
             AnalyticsValues.PlacementPreload);
@@ -287,10 +293,11 @@ public class RewardedAdsManager3D : MonoBehaviour
             }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-            if (!HasConfiguredAdUnit)
-                return;
-
-            InitializeAdsSystem();
+            /*
+             * ID и инициализация проверяются в LoadRewardedAd, чтобы
+             * некорректная конфигурация была учтена как ошибка этой
+             * попытки с общим backoff.
+             */
             LoadRewardedAd(
                 AnalyticsValues.LoadTriggerConsentGranted,
                 AnalyticsValues.PlacementPreload);
@@ -307,8 +314,6 @@ public class RewardedAdsManager3D : MonoBehaviour
 
     private void InitializeAdsSystem()
     {
-#if UNITY_ANDROID && !UNITY_EDITOR
-
         if (adsInitialized)
             return;
 
@@ -319,8 +324,9 @@ public class RewardedAdsManager3D : MonoBehaviour
             return;
         }
 
-        if (rewardedAdLoader == null)
+        try
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
             /*
              * Privacy-настройки рекламного SDK выставляются до создания
              * загрузчика и первого рекламного запроса. Автоматическая
@@ -328,21 +334,44 @@ public class RewardedAdsManager3D : MonoBehaviour
              * поэтому SDK инициализируется только здесь или при первом
              * LoadAd.
              */
-            PrivacyConsent3D.PrepareYandexAdsSdkForUse();
+            if (rewardedAdLoader == null)
+            {
+                PrivacyConsent3D.PrepareYandexAdsSdkForUse();
 
-            rewardedAdLoader = new RewardedAdLoader();
-        }
+                rewardedAdLoader = new RewardedAdLoader();
+            }
 
-        adsInitialized = true;
+            adsInitialized = true;
 
-        Debug.Log("[Privacy] Ads system initialized");
-
+            Debug.Log("[Privacy] Ads system initialized");
 #else
 
-        Debug.Log(
-            "[Privacy] Ads system initialized (editor stub)");
-
+#if UNITY_EDITOR
+            if (editorInitializeAdsSystemHook != null)
+            {
+                editorInitializeAdsSystemHook();
+                return;
+            }
 #endif
+
+            Debug.Log(
+                "[Privacy] Ads system initialized (editor stub)");
+#endif
+        }
+        catch (Exception exception)
+        {
+            /*
+             * Не оставляем полуинициализированное состояние: следующая
+             * попытка после кулдауна повторит инициализацию с нуля, а
+             * текущая будет зарегистрирована как ошибка загрузки.
+             */
+            adsInitialized = false;
+            rewardedAdLoader = null;
+
+            Debug.LogError(
+                "[RewardedAds] Не удалось инициализировать рекламный SDK: " +
+                exception.GetType().Name);
+        }
     }
 
     private void DisableAds()
@@ -353,6 +382,7 @@ public class RewardedAdsManager3D : MonoBehaviour
          * он не должен приниматься за текущую загрузку.
          */
         loadGeneration++;
+        isLoadAttemptResolved = true;
 
         if (isShowing)
         {
@@ -529,59 +559,25 @@ public class RewardedAdsManager3D : MonoBehaviour
         }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-        if (!adsInitialized)
-            InitializeAdsSystem();
-
-        if (rewardedAdLoader == null)
-        {
-            if (generation == loadGeneration)
-                isLoading = false;
-
-            Debug.LogError(
-                "[RewardedAds] Загрузчик рекламы недоступен.");
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(rewardedAdUnitId))
-        {
-            if (generation == loadGeneration)
-                isLoading = false;
-
-            Debug.LogError(
-                "[RewardedAds] Не задан ID рекламного блока."
-            );
-            return;
-        }
+        StartNativeLoadAttempt(generation);
 #else
+#if UNITY_EDITOR
+        /*
+         * В Editor реальный SDK не вызывается. Шов включается только
+         * тестами, чтобы проверить нативные ветки запуска без Android.
+         */
+        if (editorEmulateNativeLoad)
+        {
+            StartNativeLoadAttempt(generation);
+            return;
+        }
+#endif
+
         Debug.Log(
             "[RewardedAds] Editor stub: запрос загрузки " +
             normalizedTrigger + " (" + loadPlacement + "), generation " +
             generation);
-#endif
-
-        Debug.Log(
-            "[Privacy] Rewarded ad loading started (generation " +
-            generation + ", trigger " + normalizedTrigger + ")");
-        Debug.Log("[RewardedAds] Начинаем загрузку рекламы.");
-        Debug.Log(
-            "[RewardedAds] ID рекламного блока: " + rewardedAdUnitId);
-
-        AppMetricaBootstrap.TrackRewardedAdRequested(
-            loadPlacement,
-            normalizedTrigger,
-            rewardedAdUnitId,
-            loadAttemptNumber);
-
-#if UNITY_ANDROID && !UNITY_EDITOR
-        /*
-         * В callback передаётся номер поколения. Поздний ответ старого
-         * запроса не должен приниматься за результат текущего.
-         */
-        rewardedAdLoader.LoadAd(
-            new AdRequest(rewardedAdUnitId),
-            ad => HandleAdLoaded(ad, generation),
-            args => HandleAdFailedToLoad(args, generation)
-        );
+        AnnounceLoadRequested(generation);
 #endif
     }
 
@@ -625,9 +621,199 @@ public class RewardedAdsManager3D : MonoBehaviour
         currentLoadPlacement = ResolveLoadPlacement(
             currentLoadTrigger,
             placement);
+        isLoadAttemptResolved = false;
         isLoading = true;
 
         return true;
+    }
+
+    private bool IsCurrentLoadAttemptPending(int generation)
+    {
+        return !isDestroyed &&
+               generation == loadGeneration &&
+               isLoading &&
+               !isLoadAttemptResolved;
+    }
+
+    private void CancelCurrentLoadAttempt(int generation)
+    {
+        if (isDestroyed ||
+            generation != loadGeneration ||
+            !isLoading)
+        {
+            return;
+        }
+
+        isLoadAttemptResolved = true;
+        isLoading = false;
+
+        Debug.Log(
+            "[RewardedAds] Load attempt cancelled without backoff " +
+            "(generation " + generation + ").");
+    }
+
+    /// <summary>
+    /// Единая точка регистрации ошибки текущей попытки. Повторный вызов
+    /// для того же поколения (после успеха, уже обработанной ошибки или
+    /// отмены) не увеличивает backoff и не отправляет событие повторно.
+    /// </summary>
+    private void FailCurrentLoadAttempt(int generation, string sdkMessage)
+    {
+        if (!IsCurrentLoadAttemptPending(generation))
+        {
+            Debug.Log(
+                "[RewardedAds] Load failure ignored: attempt is not " +
+                "active (generation " + generation + ", current " +
+                loadGeneration + ").");
+            return;
+        }
+
+        if (!PrivacyConsent3D.HasAdsConsent)
+        {
+            CancelCurrentLoadAttempt(generation);
+            Debug.Log(
+                "[Privacy] Load failure ignored: ads consent revoked.");
+            return;
+        }
+
+        isLoadAttemptResolved = true;
+        isLoading = false;
+
+        HandleCurrentLoadFailure(sdkMessage);
+    }
+
+    private void AnnounceLoadRequested(int generation)
+    {
+        Debug.Log(
+            "[Privacy] Rewarded ad loading started (generation " +
+            generation + ", trigger " + currentLoadTrigger + ")");
+        Debug.Log("[RewardedAds] Начинаем загрузку рекламы.");
+        Debug.Log(
+            "[RewardedAds] ID рекламного блока: " + rewardedAdUnitId);
+
+        AppMetricaBootstrap.TrackRewardedAdRequested(
+            currentLoadPlacement,
+            currentLoadTrigger,
+            rewardedAdUnitId,
+            loadAttemptNumber);
+    }
+
+    /// <summary>
+    /// Нативный запуск загрузки. Все синхронные сбои до вызова SDK или
+    /// внутри LoadAd завершают текущую попытку через
+    /// FailCurrentLoadAttempt: ровно одна ошибка, один backoff и одно
+    /// событие rewarded_ad_load_failed без автоматического retry.
+    /// </summary>
+    private void StartNativeLoadAttempt(int generation)
+    {
+        if (!IsCurrentLoadAttemptPending(generation))
+            return;
+
+        if (!PrivacyConsent3D.HasAdsConsent)
+        {
+            CancelCurrentLoadAttempt(generation);
+            return;
+        }
+
+        /*
+         * Некорректный/пустой блок — ошибка конфигурации текущей попытки,
+         * а не отсутствие согласия. Проверяем до инициализации SDK, чтобы
+         * не создавать загрузчик с заведомо неверным ID.
+         */
+        if (!HasConfiguredAdUnit)
+        {
+            Debug.LogError(
+                "[RewardedAds] Не задан или некорректен ID " +
+                "рекламного блока.");
+            FailCurrentLoadAttempt(
+                generation,
+                "ID рекламного блока не задан или некорректен.");
+            return;
+        }
+
+        try
+        {
+            if (!adsInitialized)
+                InitializeAdsSystem();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError(
+                "[RewardedAds] Не удалось инициализировать рекламный SDK: " +
+                exception.GetType().Name);
+            FailCurrentLoadAttempt(
+                generation,
+                "Ошибка инициализации рекламного SDK.");
+            return;
+        }
+
+        if (!IsCurrentLoadAttemptPending(generation))
+            return;
+
+        if (!PrivacyConsent3D.HasAdsConsent)
+        {
+            CancelCurrentLoadAttempt(generation);
+            return;
+        }
+
+        if (rewardedAdLoader == null)
+        {
+            FailCurrentLoadAttempt(
+                generation,
+                "Загрузчик рекламы недоступен после инициализации.");
+            return;
+        }
+
+        try
+        {
+            AdRequest request = new AdRequest(rewardedAdUnitId);
+            AnnounceLoadRequested(generation);
+
+            Action<RewardedAd> onLoaded =
+                ad => HandleAdLoaded(ad, generation);
+            Action<AdFailedToLoadEventArgs> onFailed =
+                args => HandleAdFailedToLoad(args, generation);
+
+#if UNITY_EDITOR
+            if (editorStartLoadHook != null)
+            {
+                editorStartLoadHook();
+            }
+            else
+#endif
+            {
+                /*
+                 * В callback передаётся номер поколения. Поздний ответ
+                 * старого запроса не должен приниматься за текущий.
+                 */
+                rewardedAdLoader.LoadAd(request, onLoaded, onFailed);
+            }
+        }
+        catch (Exception exception)
+        {
+            /*
+             * Если синхронный callback уже завершил попытку (или согласие
+             * отозвано), это не новая ошибка: backoff и событие не
+             * дублируются.
+             */
+            if (IsCurrentLoadAttemptPending(generation) &&
+                PrivacyConsent3D.HasAdsConsent)
+            {
+                Debug.LogError(
+                    "[RewardedAds] Синхронная ошибка запуска загрузки " +
+                    "рекламы: " + exception.GetType().Name);
+                FailCurrentLoadAttempt(
+                    generation,
+                    "Синхронная ошибка запуска загрузки рекламы.");
+            }
+            else
+            {
+                Debug.Log(
+                    "[RewardedAds] Synchronous load exception ignored: " +
+                    "attempt is not active (" +
+                    exception.GetType().Name + ").");
+            }
+        }
     }
 
     // =========================================================
@@ -836,6 +1022,24 @@ public class RewardedAdsManager3D : MonoBehaviour
             return;
         }
 
+        /*
+         * Повторный callback после уже обработанного успеха/ошибки или
+         * отмены не должен менять состояние и регистрировать вторую
+         * ошибку. Непустое позднее объявление уничтожаем.
+         */
+        if (!IsCurrentLoadAttemptPending(generation))
+        {
+            if (ad != null)
+                ad.Destroy();
+
+            Debug.Log(
+                "[RewardedAds] Late or duplicate ad load ignored " +
+                "(generation " + generation + ").");
+
+            return;
+        }
+
+        isLoadAttemptResolved = true;
         isLoading = false;
 
         if (ad == null)
@@ -902,8 +1106,8 @@ public class RewardedAdsManager3D : MonoBehaviour
             return;
         }
 
-        isLoading = false;
-        HandleCurrentLoadFailure(
+        FailCurrentLoadAttempt(
+            generation,
             args != null ? args.Message : "unknown");
     }
 
@@ -924,7 +1128,7 @@ public class RewardedAdsManager3D : MonoBehaviour
         AppMetricaBootstrap.TrackRewardedAdLoadFailed(
             currentLoadPlacement,
             currentLoadTrigger,
-            rewardedAdUnitId,
+            HasConfiguredAdUnit ? rewardedAdUnitId : null,
             loadAttemptNumber,
             cooldownSeconds);
 
@@ -1211,6 +1415,7 @@ public class RewardedAdsManager3D : MonoBehaviour
         }
 
         loadGeneration++;
+        isLoadAttemptResolved = true;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         if (isLoading && rewardedAdLoader != null)

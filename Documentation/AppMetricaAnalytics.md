@@ -35,6 +35,11 @@ AppMetrica или сцен:
 - `AnalyticsDedupe.cs` — общий стабильный SHA-256-ключ (16 байт, 32 hex) для локальной дедупликации без исходных идентификаторов;
 - `RunAnalyticsState.cs` — состояние одного забега, агрегирование ресурсов, одноразовый `run_finished`.
 
+Проверка конфигурации rewarded-блока вынесена в
+`Assets/Scripts/Logic/Ads/RewardedAdLoadRules.cs` (`IsValidAdUnitId`),
+чтобы пустой или заведомо некорректный ID не доходил до SDK и покрывался
+чистыми EditMode-тестами.
+
 Чистая логика рекламного backoff лежит отдельно в
 `Assets/Scripts/Logic/Ads/RewardedAdBackoff.cs` (не зависит от SDK, сцены и
 таймеров; текущее время передаётся параметром, что позволяет тестировать
@@ -161,7 +166,7 @@ RuStore отправляется вручную через `ReportRevenue` с с
 | `purchase_cancelled` | Отмена оплаты пользователем | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`cancelled`), `payment_provider`, `error_type` (`cancelled`), `price_source` (`catalog`) | `ShopManager.OnBuy()` в `onFailure` для `ProductPurchaseCancelled` | Аналитика; Revenue не вызывается |
 | `rewarded_ad_requested` | Начало реального запроса загрузки rewarded-объявления | `ad_network` (`yandex`), `ad_format` (`rewarded`), `placement` (`preload` для startup/after_show/consent_granted; `revive`/`shop_coins` для on-demand retry), `load_trigger`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.LoadRewardedAd()` перед `LoadAd` (Editor: перед заглушкой) | Только при согласиях на аналитику и рекламу; один раз на фактически начатый запрос; `load_trigger`: `startup`/`after_show`/`revive_retry`/`shop_retry`/`consent_granted` |
 | `rewarded_ad_loaded` | Успешная загрузка объявления | `ad_network`, `ad_format`, `placement`, `load_trigger` текущего запроса, `ad_unit_id`, `attempt_number`, `is_loaded=true` | `RewardedAdsManager3D.HandleAdLoaded()` | После принятия актуального непустого объявления; оба согласия; успешная загрузка сбрасывает backoff |
-| `rewarded_ad_load_failed` | Ошибка загрузки объявления (включая пустой ответ SDK) | `ad_network`, `ad_format`, `placement`, `load_trigger`, `ad_unit_id`, `attempt_number`, `cooldown_seconds`, `is_loaded=false`, `error_type=load_failed` | `RewardedAdsManager3D.HandleAdFailedToLoad()`, пустой `HandleAdLoaded()` | Только текущее поколение загрузки; оба согласия; запускает/увеличивает backoff; `Message` SDK не передаётся, `error_code` отсутствует |
+| `rewarded_ad_load_failed` | Ошибка загрузки или запуска загрузки (включая пустой ответ SDK) | `ad_network`, `ad_format`, `placement`, `load_trigger`, `ad_unit_id` (если блок валиден), `attempt_number`, `cooldown_seconds`, `is_loaded=false`, `error_type=load_failed` | `RewardedAdsManager3D.HandleAdFailedToLoad()`, пустой `HandleAdLoaded()`, `FailCurrentLoadAttempt()` из `StartNativeLoadAttempt()` (ID/инициализация/загрузчик/синхронное исключение) | Только текущее поколение и ровно одна регистрация на попытку; оба согласия; запускает/увеличивает backoff; отмена по согласию/уничтожению/устаревшему поколению не является ошибкой; `Message` SDK не передаётся, `error_code` отсутствует |
 | `rewarded_ad_show_requested` | Начало показа (вызов `Show()`) | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `attempt_number`, `is_loaded=true` | `RewardedAdsManager3D.ShowRewardedAd()` | После проверок согласия/готовности и до `Show()`; оба согласия |
 | `rewarded_ad_shown` | SDK сообщил, что реклама показана | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.HandleAdShown()` | Только по `OnAdShown`; оба согласия |
 | `rewarded_ad_clicked` | Клик по рекламе | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.HandleAdClicked()` | Только по `OnAdClicked`; оба согласия |
@@ -669,6 +674,48 @@ Backoff после ошибок загрузки (`RewardedAdBackoff`, чист�
   при on-demand повторе — «Реклама загружается…». `ReviveManager` возвращает
   таймер/кнопку в рабочее состояние, `ShopManager` сбрасывает
   `rewardedCoinsAdInProgress`, игра и остальной UI не блокируются.
+
+**Ошибки запуска нативной загрузки и единственная регистрация попытки.**
+Перед обращением к SDK `StartNativeLoadAttempt` проверяет:
+
+1. попытка всё ещё актуальна (`isLoading`, поколение, не уничтожен, не
+   разрешена), согласие на рекламу не отозвано;
+2. ID блока прошёл `RewardedAdLoadRules.IsValidAdUnitId` (непустой,
+   ≤128 символов, без пробелов/управляющих символов; production `R-M-…`
+   или демо `demo-…`) — иначе ошибка конфигурации **до** инициализации SDK;
+3. `InitializeAdsSystem()` выполнен без исключения; отсутствие загрузчика
+   после инициализации также ошибка;
+4. после инициализации состояние/согласие перепроверяются, затем создаётся
+   `AdRequest` и вызывается `LoadAd` внутри `try/catch`.
+
+Пустой/некорректный ID, синхронное исключение инициализации, отсутствующий
+загрузчик, синхронное исключение `LoadAd` и иные синхронные ошибки до
+фактического старта запроса завершают текущую попытку через
+`FailCurrentLoadAttempt` → `HandleCurrentLoadFailure`: ровно один шаг
+backoff (30/60/120/300), одно `rewarded_ad_load_failed` с `placement`,
+`load_trigger`, `attempt_number`, `cooldown_seconds`, `error_type=load_failed`
+и `is_loaded=false`, `isLoading=false`; автоматического retry нет.
+Для ошибок конфигурации до запуска запроса `rewarded_ad_requested` не
+отправляется; `ad_unit_id` в `rewarded_ad_load_failed` передаётся только для
+валидного блока (для пустого/некорректного ID параметр опускается).
+При синхронном исключении самого `LoadAd` `rewarded_ad_requested` уже
+отправлен перед вызовом; `rewarded_ad_load_failed` остаётся один.
+
+Каждая попытка имеет терминальный флаг: после успеха, ошибки или отмены
+`FailCurrentLoadAttempt` игнорирует повторный callback/исключение того же
+поколения. Если SDK синхронно вызвал `onFailed` и затем `LoadAd` бросил
+исключение, вторая регистрация не происходит; если после ошибки поздно
+пришёл `OnAdLoaded`, объявление уничтожается без замены состояния и без
+`rewarded_ad_loaded`. Отзыв согласия, `OnDestroy` и устаревшее поколение
+увеличивают/меняют поколение и не создают ошибку загрузки или backoff;
+синхронное исключение после отзыва согласия также считается отменой, а не
+ошибкой. Повторный вызов `LoadRewardedAd` во время активной загрузки или
+кулдауна отклоняется в `TryBeginLoadFor` до начала попытки — счётчик и
+события не меняются. Успешная загрузка сбрасывает счётчик и backoff, как и
+раньше. `Awake` и `OnAdsConsentChanged(true)` больше не вызывают
+инициализацию отдельно: она выполняется внутри `LoadRewardedAd`, поэтому
+ошибка старта не вылетает из `Awake` и учитывается как ошибка
+`startup`/`consent_granted` попытки.
 
 `load_trigger` к load-событиям:
 
@@ -1229,8 +1276,8 @@ RevenueAutoTrackingEnabled = false
 Фактические результаты на 18.12.2026 (после доработки Rewarded Ads,
 диагностики воронки и повторного аудита):
 
-- **EditMode:** 272 теста, все пройдены (было 257; добавлено 15 новых).
-- **PlayMode:** 86 тестов, все пройдены (было 82; добавлено 4 новых) в Editor GUI
+- **EditMode:** 287 тестов, все пройдены (было 272; добавлено 15 новых).
+- **PlayMode:** 98 тестов, все пройдены (было 86; добавлено 12 новых) в Editor GUI
   при портретном GameView (1170×2532, мобильная ориентация). В headless
   batchmode с разрешением 640×480 два существующих UI-теста
   `PrivacySettingsUiPlayModeTests.AdsToggle_Independent_AndSaves` и
@@ -1250,6 +1297,9 @@ RevenueAutoTrackingEnabled = false
 - Новый файл этой задачи — `RewardedAdBackoffTests.cs` (7): лестница
   30/60/120/300/300, граница окончания паузы, `RemainingSecondsCeil`,
   сброс счётчика успехом и повторный старт с 30 секунд.
+- Новый файл этой задачи — `RewardedAdLoadRulesTests.cs` (15): production
+  `R-M-…` и demo-блоки, пустые/пробельные/управляющие/слишком длинные и
+  некорректные ID отклоняются до обращения к SDK.
 - Регрессионные EditMode-тесты аудита покрывают: отсутствие `purchase_id`/
   исходного `purchaseId` в `purchase_succeeded`, `Revenue.Payload`,
   диагностике и pending-хранилище; SHA-256 ledger; раздельные состояния
@@ -1275,6 +1325,17 @@ RevenueAutoTrackingEnabled = false
   сообщения кнопки, успешный показ без кулдауна и `after_show`-предзагрузка;
   уничтоженный менеджер/старый callback не запускают загрузку; аналитика не
   содержит сырой GUID/attempt key impression.
+- Добавлено ещё 12 PlayMode-тестов этой задачи (итого 98): отсутствующий
+  загрузчик после инициализации; синхронное исключение инициализации;
+  пустой/пробельный/некорректный ID (4 TestCase); синхронное исключение
+  `LoadAd`; синхронный callback с последующим исключением без второй
+  регистрации; повторные callback-и ошибки без дубля события/backoff;
+  повторное нажатие во время активной загрузки и отзыв согласия без
+  backoff; синхронное исключение после отзыва согласия; успешная загрузка
+  после ошибки сбрасывает счётчик/кулдаун и отправляет корректные
+  `load_trigger`/`attempt_number`. Editor-швы нативных ошибок
+  (`editorEmulateNativeLoad`, `editorInitializeAdsSystemHook`,
+  `editorStartLoadHook`) существуют только под `#if UNITY_EDITOR`.
 - Изменённые существующие тесты:
   - `AppMetricaConsentGateTests.cs`: устаревшие проверки «покупки не
     отправляются» заменены на проверки, что `ReportRevenue`/`ReportAdRevenue`
@@ -1318,43 +1379,46 @@ RevenueAutoTrackingEnabled = false
   разрешённом графе нет; ошибок разрешения/`FAILED` нет;
   `com.yandex.android:mobileads` — **8.3.0**; RuStore core — 10.5.0, pay —
   11.1.0.
-- Собран Development APK:
-  `build/Android/SafeZoneRunner-1.0.1-ads-audit-dev.apk` — 163 001 379
-  байт (SHA-256 `eee524c7…fbbb8b11c1`),
-  versionCode 2, versionName 1.0.1, package `com.zgames.safezonerunner`,
-  ARM64 только (`arm64-v8a`). Сборка успешна: `result=Succeeded`, 0 ошибок,
-  977 предупреждений (шейдерные
-  предупреждения Unity Sentis/SkyUnlit; предупреждений C# — 0, сообщений об
-  ошибках аналитики/рекламы нет), время сборки 8 мин 42 с (инкрементальная
-  пересборка native-кода после изменений C#). Подпись — **Android Debug**
-  (`CN=Android Debug`, SHA-256
-  `216032a4e104591ad120c0803e3593fc1598d0dfdfcd615a802428f3aa65a82a`),
-  как и у предыдущего debug-APK; release-ключ не применялся, APK не
-  предназначен для публикации. Сборка выполнялась с
-  `SAFEZONE_USE_DEBUG_KEY=1`; временный build-helper и правка
-  `Library/PackageCache` после сборки удалены/восстановлены.
+- Собрана проверочная Development-сборка этой задачи:
+  `build/Android/SafeZoneRunner-1.0.1-backoff-dev.apk` — 163 000 161 байт
+  (SHA-256 `ad642c5f…c474ab91`), versionCode 2, versionName 1.0.1, package
+  `com.zgames.safezonerunner`, ARM64 только (`arm64-v8a`). Сборка успешна:
+  `result=Succeeded`, 0 ошибок, 977 предупреждений (шейдерные
+  предупреждения Unity Sentis/SkyUnlit; предупреждений C# — 0), время
+  сборки 9 мин 11 с. Сборка выполнялась в batchmode временным helper-ом с
+  `useCustomKeystore=false`, подпись — **Android Debug** (`CN=Android
+  Debug`, SHA-256 `216032a4…65a82a`); release-ключ не применялся, APK не
+  предназначен для публикации. Временный helper, его `.meta`, правка
+  `Library/PackageCache` и `Assets/packages-merged-link` после сборки
+  удалены/восстановлены. Предыдущая сборка
+  `SafeZoneRunner-1.0.1-ads-audit-dev.apk` остаётся в `build/Android/`.
+- **Релизный APK не собран:** `ProjectSettings` указывает на
+  `D:/IT/Safe Zone Runner/safezonerunner_release.keystore`, alias
+  `safezonerunner_release`. Проверка `keytool`/OpenSSL с переданным
+  паролем вернула `keystore password was incorrect`/`Mac verify error:
+  invalid password?`; подписать APK этим ключом нельзя. Ключ не
+  изменялся, не пересоздавался и не заменялся debug-ключом; для
+  получения release-подписи нужен верный пароль (или другой keystore).
 - Свежий APK (`aapt2 dump xmltree`) содержит:
   `com.yandex.mobile.ads.APPMETRICA_ANALYTICS_ENABLED=false`,
   `com.yandex.mobile.ads.AUTOMATIC_SDK_INITIALIZATION=false`,
   `io.appmetrica.analytics.plugin_id="unity-6.10.0"`,
   `plugin_supported_ad_revenue_sources="[]"`. Дублирующихся
   provider/service/receiver/activity нет (6/2/1/6 записей, все уникальны).
-- Android-устройство `R5CW31SJAAM` подключено, однако после перезапуска
-  `adb` (`adb kill-server`/`adb start-server`) оно остаётся в статусе
-  **unauthorized**. Попытка `adb -s R5CW31SJAAM install -r ...` вернула
-  `adb.exe: device unauthorized`; подтверждение отладки на устройстве не
-  выполнено. Поэтому установка, logcat и проверки на реальном устройстве
-  не выполнялись; `Logs/adb-install-attempt.txt` фиксирует вывод. AppMetrica
-  DebugView и отчёты не проверялись; реальные RuStore-покупки и реальный
-  показ рекламы не запускались.
-- Технические логи: `Logs/ads-audit-build-cli.log`,
-  `Logs/ads-audit-build-result.txt`, `Logs/ads-audit-build-status.txt`,
-  `Logs/apk-manifest-dump.txt`, `Logs/apk-badging.txt`,
-  `Logs/apk-signature.txt`, `Logs/gradle-dependencies-debug.txt`,
-  `Logs/editmode-final-mcp.txt`, `Logs/playmode-final-mcp.txt`.
-- Финальный PlayMode-прогон 86/86 выполнен в Editor GUI при
-  `Screen=1170×2532` (в GameView добавлен custom-размер 1170×2532; это
-  локальное состояние Editor, не git). Финальный EditMode-прогон 272/272
+- Android-устройство `R5CW31SJAAM` после перезапуска `adb`
+  (`adb kill-server`/`adb start-server`) оставалось в статусе
+  **unauthorized**; `adb reconnect` не авторизовал его. Установка и
+  проверка на реальном устройстве не выполнялись (нужно подтвердить
+  отладку на телефоне). Реальные RuStore-покупки и рекламный показ не
+  запускались; AppMetrica DebugView/отчёты не проверялись.
+- Технические логи: `Logs/backoff-build-cli.log`,
+  `Logs/backoff-build-result.txt`, `Logs/backoff-build-status.txt`,
+  `Logs/backoff-apk-manifest-dump.txt`, `Logs/backoff-apk-badging.txt`,
+  `Logs/backoff-apk-signature.txt`, `Logs/playmode-backoff-fix-run2.txt`,
+  `Logs/editmode-backoff-fix-run.txt`.
+- Финальный PlayMode-прогон 98/98 выполнен в Editor GUI при
+  `Screen=1170×2532` (в GameView выбран custom-размер 1170×2532; это
+  локальное состояние Editor, не git). Финальный EditMode-прогон 287/287
   также выполнен в Editor GUI; оба результата — MCP `tests-run`.
 - Во время сборки встретилась инфраструктурная проблема самого Unity-MCP:
   его `LinkExtractor` в preprocess блокирует batchmode на `Client.List()`
