@@ -6,6 +6,8 @@
 
 **Карточка игры в RuStore:** https://www.rustore.ru/catalog/app/com.zgames.safezonerunner
 
+**Сайт студии ZGames:** https://zgamesru.github.io/ — там же заглушка «Синевы» и общие документы студии.
+
 Сайт статический, без сборщика и внешних зависимостей: шрифты, изображения и звук лежат локально. Cookie, счётчиков и сторонних запросов нет.
 
 ---
@@ -176,6 +178,7 @@ python tools/prepare_assets.py
 
 - в корне ветки лежит лендинг (`index.html`, `styles.css`, `script.js`, `config.js`, `assets/`, `legal.html`, …);
 - там же сохранены прежние документы по персональным данным (те же URL, что использует приложение), плюс `legal.html` как хаб;
+- сайт игры входит в экосистему студии ZGames: сайт студии — https://zgamesru.github.io/, «Синева» — https://zgamesru.github.io/sineva/; в подвале лендинга есть ссылка «Студия ZGames»;
 - `.nojekyll` отключает обработку Jekyll, чтобы не было лишних преобразований;
 - HTTPS, бесплатно, без ограничения по сроку; GitHub Pages уже привязан к репозиторию.
 
