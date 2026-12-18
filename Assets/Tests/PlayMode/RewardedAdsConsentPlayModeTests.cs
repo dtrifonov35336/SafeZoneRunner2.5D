@@ -52,7 +52,14 @@ public class RewardedAdsConsentPlayModeTests
         "SafeZone_AnalyticsConsentChangedDate",
         "SafeZone_AdsConsentChangedDate",
         "SafeZone_ConsentJournal",
-        "SafeZone_PrivacyConsentDate"
+        "SafeZone_PrivacyConsentDate",
+        /*
+         * Дедупликация impression переживает перезапуск. Тест не должен
+         * оставлять свой хеш в общем Editor PlayerPrefs, иначе повторный
+         * запуск с тем же детерминированным токеном попытки будет
+         * справедливо отброшен как уже учтённый.
+         */
+        "SafeZone_AnalyticsAdImpressionsSent"
     };
 
     private Type managerType;
@@ -1325,9 +1332,10 @@ public class RewardedAdsConsentPlayModeTests
     public IEnumerator Analytics_Impression_DoesNotExposeRawAttemptIdentifiers()
     {
         StartAnalyticsCapture();
+        string rawAttemptToken = Guid.NewGuid().ToString("N");
         SetField("isShowing", true);
         SetField("showAttemptId", 42);
-        SetField("showAttemptToken", "raw-secret-attempt-token");
+        SetField("showAttemptToken", rawAttemptToken);
         SetField("currentPlacement", "revive");
 
         string raw =
@@ -1344,17 +1352,21 @@ public class RewardedAdsConsentPlayModeTests
         foreach (KeyValuePair<string, string> item in analyticsEvents)
         {
             StringAssert.DoesNotContain(
-                "raw-secret-attempt-token",
+                rawAttemptToken,
                 item.Value,
                 "Сырой токен попытки не должен попадать в аналитику.");
-            StringAssert.DoesNotContain("42:raw-secret", item.Value);
+            StringAssert.DoesNotContain(
+                "42:" + rawAttemptToken,
+                item.Value);
             StringAssert.DoesNotContain("show_attempt_id", item.Value);
         }
 
         StringAssert.DoesNotContain(
-            "raw-secret-attempt-token",
+            rawAttemptToken,
             analyticsAdRevenues[0]);
-        StringAssert.DoesNotContain("42:raw-secret", analyticsAdRevenues[0]);
+        StringAssert.DoesNotContain(
+            "42:" + rawAttemptToken,
+            analyticsAdRevenues[0]);
         StringAssert.Contains(
             "\"ad_unit_id\":\"R-M-20283523-1\"",
             Analytics("rewarded_ad_impression")[0]);
