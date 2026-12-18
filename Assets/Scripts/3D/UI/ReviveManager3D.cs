@@ -202,7 +202,9 @@ public class ReviveManager : MonoBehaviour
                 if (ToastNotification.Instance != null)
                 {
                     ToastNotification.Instance.Show(
-                        "Реклама не загрузилась. Попробуйте снова."
+                        string.IsNullOrWhiteSpace(error)
+                            ? "Реклама не загрузилась. Попробуйте снова."
+                            : error
                     );
                 }
             }

@@ -35,6 +35,11 @@ AppMetrica или сцен:
 - `AnalyticsDedupe.cs` — общий стабильный SHA-256-ключ (16 байт, 32 hex) для локальной дедупликации без исходных идентификаторов;
 - `RunAnalyticsState.cs` — состояние одного забега, агрегирование ресурсов, одноразовый `run_finished`.
 
+Чистая логика рекламного backoff лежит отдельно в
+`Assets/Scripts/Logic/Ads/RewardedAdBackoff.cs` (не зависит от SDK, сцены и
+таймеров; текущее время передаётся параметром, что позволяет тестировать
+паузы 30/60/120/300 без ожидания).
+
 Ограничения построителя: snake_case-ключи до 40 символов, не более 24
 параметров, строки обрезаются до 200 символов, управляющие символы удаляются,
 неизвестные значения whitelist-параметров сводятся к `other` или опускаются.
@@ -96,6 +101,28 @@ RuStore отправляется вручную через `ReportRevenue` с с
 `TrackEvent` остаётся void-обёрткой, поэтому игровые вызовы не зависят от
 возвращаемого значения.
 
+Ветки `SendRawEvent` и тестовые швы:
+
+- **Android production/development (`UNITY_ANDROID && !UNITY_EDITOR`)** —
+  вызывается реальный `AppMetrica.ReportEvent`; тестовые sender-ы не
+  используются. Исключение SDK перехватывается и даёт `false`.
+- **Editor и не-Android Development (`UNITY_EDITOR || DEVELOPMENT_BUILD`)** —
+  реальный SDK не вызывается; событие передаётся только явно установленному
+  `TestReportEventSender`. Если sender равен `null`, возвращается `false`,
+  observer и `TrackedEventCount` не обновляются: отсутствие тестового shim
+  **не** является успешной отправкой. Успешный вызов делегата без исключения
+  даёт `true`, исключение делегата — `false`; наружу исключение не выходит.
+- **Прочие Release-платформы** — SDK недоступен, возвращается `false`.
+
+Аналогично для Revenue/Ad Revenue: в Editor/Development отсутствие
+`TestReportRevenueSender`/`TestReportAdRevenueSender` не считается успехом —
+вызов перехватывается как ошибка, pending-запись остаётся для повтора.
+Тестовые shim-ы существуют только при `UNITY_EDITOR || DEVELOPMENT_BUILD`
+(в Release не компилируются), сбрасываются в `ResetStaticState` и не влияют
+на production-вызовы SDK. Поэтому тесты обязаны явно устанавливать
+успешные sender-ы для положительных сценариев; тесты отсутствующего sender
+проверяют `false`.
+
 `TrackedEventCount`, `TrackedRevenueCount`, `TrackedAdRevenueCount` — это
 локальные счётчики вызовов SDK, завершившихся без синхронного исключения,
 а не числа событий, принятых сервером. Для Revenue и Ad Revenue используется
@@ -132,17 +159,18 @@ RuStore отправляется вручную через `ReportRevenue` с с
 | `purchase_succeeded` | Подтверждённая RuStore покупка товара | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`succeeded`), `payment_provider`, `sandbox`, `price_source` (`purchase`/`catalog`); сумма может отсутствовать, если её нет; `purchase_id` **не передаётся** | `ShopManager.ResolvePurchaseAnalyticsAndAcknowledge()` и `ShopManager.RestorePendingPurchases()` → `AppMetricaBootstrap.TrackPurchaseSucceeded()` | Только после успешного callback `Purchase`, проверки товара и `purchaseId`; локальная дедупликация по SHA-256-хешу `purchaseId`; повторный callback не отправляет событие повторно; не при ошибке/отмене |
 | `purchase_failed` | Ошибка оплаты или некорректный результат | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`failed`), `payment_provider`, `error_type`, `price_source` (`catalog`); `product_id=unknown` для неизвестного товара | `ShopManager.OnBuy()` (`onFailure`, исключение, пустой результат, несовпадение товара/id) | Аналитика; только факт ошибки; Revenue не вызывается |
 | `purchase_cancelled` | Отмена оплаты пользователем | `product_id`, `price`, `currency`, `quantity`, `purchase_status` (`cancelled`), `payment_provider`, `error_type` (`cancelled`), `price_source` (`catalog`) | `ShopManager.OnBuy()` в `onFailure` для `ProductPurchaseCancelled` | Аналитика; Revenue не вызывается |
-| `rewarded_ad_requested` | Начало запроса загрузки rewarded-объявления | `ad_network` (`yandex`), `ad_format` (`rewarded`), `placement` (`preload`) | `RewardedAdsManager3D.LoadRewardedAd()` перед `LoadAd` | Только при согласиях на аналитику и рекламу; реальный запрос загрузки |
-| `rewarded_ad_loaded` | Успешная загрузка объявления | `ad_network`, `ad_format`, `placement` (`preload`) | `RewardedAdsManager3D.HandleAdLoaded()` | После принятия актуального объявления; оба согласия |
-| `rewarded_ad_show_requested` | Начало показа (вызов `Show()`) | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.ShowRewardedAd()` | После проверок согласия/готовности и до `Show()`; оба согласия |
-| `rewarded_ad_shown` | SDK сообщил, что реклама показана | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdShown()` | Только по `OnAdShown`; оба согласия |
-| `rewarded_ad_clicked` | Клик по рекламе | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdClicked()` | Только по `OnAdClicked`; оба согласия |
-| `rewarded_ad_impression` | Фактический impression | `ad_network`, `ad_format`, `placement` | `RewardedAdsManager3D.HandleAdImpression()` → `AppMetricaBootstrap.TrackRewardedAdImpression()` | Один раз на уникальную попытку показа (GUID показа + номер + placement); повторный callback того же impression событие не дублирует; оба согласия |
-| `rewarded_ad_completed` | Reward callback SDK | `ad_network`, `ad_format`, `placement`, `reward_type`, `reward_amount` | `RewardedAdsManager3D.HandleRewarded()` | Только по `OnRewarded`, если награда разрешена; повторный callback игнорируется; оба согласия |
-| `rewarded_ad_dismissed` | Окно рекламы закрыто | `ad_network`, `ad_format`, `placement`, `rewarded` (bool), при `rewarded=true` — `reward_type`, `reward_amount` | `RewardedAdsManager3D.HandleAdDismissed()` | По `OnAdDismissed`; оба согласия |
-| `rewarded_ad_failed` | Ошибка загрузки/показа/таймаут | `ad_network`, `ad_format`, `placement`, `stage`, `error_type`; `error_code` не передаётся (SDK не даёт код) | `RewardedAdsManager3D`: таймаут, `HandleAdFailedToLoad`, `HandleAdFailedToShow`, исключение `Show()`, `manager_missing` из `ReviveManager.OnReviveAd()` | Только реальные ошибки; обычное закрытие без reward — это `rewarded_ad_dismissed`, а не failed; оба согласия |
-| `rewarded_ad_not_configured` | Не задан рекламный блок | `ad_network`, `ad_format`, `placement`, `stage` (`config`), `error_type` (`not_configured`) | `RewardedAdsManager3D.ShowRewardedAd()` | Оба согласия |
-| `rewarded_ad_unavailable` | Объявление ещё не загружено при попытке показа | `ad_network`, `ad_format`, `placement`, `stage` (`show_request`), `error_type` (`not_loaded`) | `RewardedAdsManager3D.ShowRewardedAd()` | Оба согласия |
+| `rewarded_ad_requested` | Начало реального запроса загрузки rewarded-объявления | `ad_network` (`yandex`), `ad_format` (`rewarded`), `placement` (`preload` для startup/after_show/consent_granted; `revive`/`shop_coins` для on-demand retry), `load_trigger`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.LoadRewardedAd()` перед `LoadAd` (Editor: перед заглушкой) | Только при согласиях на аналитику и рекламу; один раз на фактически начатый запрос; `load_trigger`: `startup`/`after_show`/`revive_retry`/`shop_retry`/`consent_granted` |
+| `rewarded_ad_loaded` | Успешная загрузка объявления | `ad_network`, `ad_format`, `placement`, `load_trigger` текущего запроса, `ad_unit_id`, `attempt_number`, `is_loaded=true` | `RewardedAdsManager3D.HandleAdLoaded()` | После принятия актуального непустого объявления; оба согласия; успешная загрузка сбрасывает backoff |
+| `rewarded_ad_load_failed` | Ошибка загрузки объявления (включая пустой ответ SDK) | `ad_network`, `ad_format`, `placement`, `load_trigger`, `ad_unit_id`, `attempt_number`, `cooldown_seconds`, `is_loaded=false`, `error_type=load_failed` | `RewardedAdsManager3D.HandleAdFailedToLoad()`, пустой `HandleAdLoaded()` | Только текущее поколение загрузки; оба согласия; запускает/увеличивает backoff; `Message` SDK не передаётся, `error_code` отсутствует |
+| `rewarded_ad_show_requested` | Начало показа (вызов `Show()`) | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `attempt_number`, `is_loaded=true` | `RewardedAdsManager3D.ShowRewardedAd()` | После проверок согласия/готовности и до `Show()`; оба согласия |
+| `rewarded_ad_shown` | SDK сообщил, что реклама показана | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.HandleAdShown()` | Только по `OnAdShown`; оба согласия |
+| `rewarded_ad_clicked` | Клик по рекламе | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.HandleAdClicked()` | Только по `OnAdClicked`; оба согласия |
+| `rewarded_ad_impression` | Фактический impression | `ad_network`, `ad_format`, `placement`, `ad_unit_id` | `RewardedAdsManager3D.HandleAdImpression()` → `AppMetricaBootstrap.TrackRewardedAdImpression()` | Один раз на уникальную попытку показа (GUID показа + номер + placement); повторный callback того же impression событие не дублирует; сырой attempt key/GUID не экспортируется; оба согласия |
+| `rewarded_ad_completed` | Reward callback SDK | `ad_network`, `ad_format`, `placement`, `reward_type`, `reward_amount`, `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.HandleRewarded()` | Только по `OnRewarded`, если награда разрешена; повторный callback игнорируется; оба согласия |
+| `rewarded_ad_dismissed` | Окно рекламы закрыто | `ad_network`, `ad_format`, `placement`, `rewarded` (bool), при `rewarded=true` — `reward_type`, `reward_amount`, плюс `ad_unit_id`, `attempt_number` | `RewardedAdsManager3D.HandleAdDismissed()` | По `OnAdDismissed`; оба согласия |
+| `rewarded_ad_failed` | Ошибка показа / таймаут подтверждения / нет менеджера | `ad_network`, `ad_format`, `placement`, `stage`, `error_type`; `error_code` не передаётся (SDK не даёт код); `ad_unit_id`, `attempt_number` при наличии | `RewardedAdsManager3D`: таймаут (`unconfirmed`), `HandleAdFailedToShow` (`show`), исключение `Show()` (`show`), `manager_missing` из `ReviveManager.OnReviveAd()` | Только ошибки показа/подтверждения, не ошибки загрузки; обычное закрытие без reward — это `rewarded_ad_dismissed`; оба согласия |
+| `rewarded_ad_not_configured` | Не задан рекламный блок | `ad_network`, `ad_format`, `placement`, `ad_unit_id` (если задан), `stage` (`config`), `error_type` (`not_configured`) | `RewardedAdsManager3D.ShowRewardedAd()` | Оба согласия |
+| `rewarded_ad_unavailable` | Нажатие показа, когда объявления ещё нет, оно загружается или действует кулдаун | `ad_network`, `ad_format`, `placement`, `ad_unit_id`, `stage` (`show_request`), `error_type` (`not_loaded`), `is_loaded=false`, `cooldown_seconds` (если действует кулдаун) | `RewardedAdsManager3D.ShowRewardedAd()` | Оба согласия; не является событием запроса загрузки; повторные нажатия не создают `rewarded_ad_requested` |
 | `rewarded_coins_granted` | Начислены 500 монет за рекламу в магазине | `placement` (`shop_coins`), `amount` (500, legacy), `reward_type` (`coins`), `reward_amount`, `ad_network`, `ad_format` | `ShopManager.GrantRewardedCoinsAfterAd()` | Только после фактического начисления и сохранения; оба согласия |
 | `reward_granted` | Фактическая выдача награды за рекламу | `placement`, `reward_type` (`revive`/`coins`), `reward_amount` (1/500), `ad_network`, `ad_format` | `ReviveManager.OnReviveAd()` после `DoRevive()`; `ShopManager.GrantRewardedCoinsAfterAd()` после начисления | Оба согласия; не при простом reward callback |
 | `revive_attempted` | Попытка возрождения | `method` (`ad`/`crystals`), `placement` (`revive`), `revive_index`, `game_mode`, `cost` (для кристаллов) | `ReviveManager.OnReviveAd()` / `OnReviveGems()` | Для `method=ad` требуются оба согласия; для кристаллов — аналитика |
@@ -179,10 +207,33 @@ RuStore отправляется вручную через `ReportRevenue` с с
   сценария обучения).
 - `placement`: `preload`, `revive`, `shop_coins` (или другой короткий
   технический placement из кода).
+- `load_trigger`: `startup` (первичная загрузка при запуске/инициализации
+  менеджера), `after_show` (предзагрузка следующего объявления после
+  завершённого показа), `revive_retry` (on-demand загрузка по нажатию
+  возрождения, когда объявления нет/после ошибки), `shop_retry` (то же для
+  магазина), `consent_granted` (первичная загрузка уже созданного менеджера
+  после выдачи согласия на рекламу).
 - `error_type`: `load_failed`, `show_failed`, `show_exception`, `timeout`,
   `not_configured`, `not_loaded`, `manager_missing`, `payment_error`,
   `cancelled`, `sdk_exception`, `empty_result`, `product_mismatch`,
   `product_unknown`, `insufficient_balance`, `other`.
+- `stage`: `load` (устаревшее только для совместимости старых вызовов),
+  `show`, `unconfirmed`, `manager_missing`, `config`, `show_request`.
+- `attempt_number` — порядковый номер попытки (для load-событий — номер
+  запроса загрузки, для show-событий — номер показа); только положительное
+  целое, увеличивается на единицу для каждой реальной попытки.
+- `cooldown_seconds` — целое положительное число секунд (30/60/120/300 на
+  `rewarded_ad_load_failed`; остаток паузы на `rewarded_ad_unavailable`).
+- `is_loaded` — bool; `true` у успешной загрузки/начала показа, `false` у
+  ошибки загрузки и недоступности объявления.
+- `ad_unit_id` — идентификатор блока `R-M-20283523-1`; не является
+  персональным данным.
+- `error_message` намеренно не передаётся: `AdFailedToLoadEventArgs.Message`/
+  `AdFailureEventArgs.Message` — свободный технический текст Yandex SDK,
+  который может содержать чувствительные детали; остаётся нормализованный
+  `error_type`. `show_attempt_id` также не экспортируется: случайный токен
+  попытки входит в локальный ключ дедупликации impression и не нужен в
+  отчётах; для порядка попыток используется `attempt_number`.
 
 ## 2. Игровая аналитика: детали
 
@@ -488,6 +539,29 @@ pending-запись остаётся на диске, но ни один три
 (`CanSendAnalytics(false)` = false); после возврата согласия та же запись
 может быть отправлена.
 
+**Ограничение очереди pending RuStore Revenue — 100 записей.** Константа
+`MaxPendingPurchaseRecords = 100`. При попытке добавить новую запись, когда
+очередь уже заполнена, выполняется один синхронный проход отправки
+накопленных записей (с учётом согласия и без бесконечных повторов). Если
+после него место освободилось, новая запись добавляется и сохраняется до
+вызова SDK. Если очередь всё ещё содержит 100 записей:
+
+- существующие записи не удаляются, не перезаписываются и не выбираются
+  случайно; подтверждённые данные для их повтора сохраняются;
+- новая запись не сохраняется, SDK для неё не вызывается, а
+  `TrackPurchaseSucceeded` возвращает `false`; в лог пишется
+  диагностическое предупреждение `Pending purchase queue is full (100)`;
+- выдача товара в `ShopManager` и его журнал `SafeZoneRunner_RuStore_Granted_*`
+  от этого не зависят и не повторяются; при следующем callback/restore
+  подтверждённая покупка может быть обработана снова, когда место
+  освободится.
+
+Записи, оставшиеся сверх лимита от старой версии, не удаляются
+автоматически: они сохраняются до успешной отправки или ручной очистки, а
+новые записи не добавляются, пока очередь не станет меньше 100.
+`PlayerPrefs`-хранилище не растёт бесконечно; повторная выдача игрового
+товара/награды не выполняется; `purchaseId` в pending-записях отсутствует.
+
 **Ограничение модели:** AppMetrica SDK не возвращает подтверждение приёма
 Revenue сервером. «Успех» здесь означает только, что синхронный вызов
 `AppMetrica.ReportRevenue` завершился без исключения и данные переданы SDK.
@@ -500,6 +574,138 @@ Revenue сервером. «Успех» здесь означает тольк�
 
 ## 4. Yandex Mobile Ads и Ad Revenue
 
+### 4.0. Схема загрузки rewarded-рекламы, backoff и `load_trigger`
+
+Актуальные версии: Yandex Mobile Ads Unity **8.3.0**, native Yandex Mobile
+Ads **8.3.0**, AppMetrica Unity **6.10.0**, native AppMetrica **8.4.1**,
+RuStore Pay **11.1.0**, RuStore Core **10.5.0**, EDM4U **1.2.187**.
+Устаревшие комментарии и диагностические сообщения `RewardedAdsManager3D`
+о несуществующей в проекте версии Yandex SDK исправлены на фактические
+**8.3.0**.
+
+`RewardedAdsManager3D` — один общий singleton (`DontDestroyOnLoad`) для
+возрождения (`placement=revive`) и магазина (`placement=shop_coins`).
+Загрузчик `RewardedAdLoader` создаётся только при действующем согласии на
+рекламу, один раз, и переиспользуется. Параллельная загрузка запрещена:
+`TryBeginLoadFor` не начинает новую попытку, если `isLoading`, `isShowing`,
+`showUnresolved`, уже есть готовое объявление или действует кулдаун.
+
+Порядок загрузки и показов:
+
+1. **Запуск менеджера.** В Android при согласии на рекламу `Awake`
+   инициализирует SDK-обёртку и вызывает
+   `LoadRewardedAd(startup, preload)` — это первоначальная предзагрузка.
+   В Editor нативная загрузка не выполняется.
+2. **Выдача согласия позже.** `OnAdsConsentChanged(true)` у уже созданного
+   менеджера (когда показ не открыт и нет аварийного состояния) вызывает
+   `LoadRewardedAd(consent_granted, preload)`. Это отдельный случай
+   `load_trigger=consent_granted`, а не повтор действия игрока.
+3. **Нажатие «возродиться»/«смотреть рекламу».** `ShowRewardedAd(...)`
+   сначала проверяет согласие, состояние показа и наличие блока. Если
+   объявления нет:
+   - идёт загрузка → новый запрос **не** создаётся, показывается сообщение
+     «Реклама ещё загружается…», `rewarded_ad_unavailable` с
+     `is_loaded=false`;
+   - действует кулдаун → запрос **не** создаётся, показывается
+     «Реклама временно недоступна. Попробуйте снова через N сек.»,
+     `rewarded_ad_unavailable` с `cooldown_seconds=N`;
+   - загрузки нет и кулдаун прошёл → `rewarded_ad_unavailable`, затем
+     on-demand загрузка: для `revive` — `load_trigger=revive_retry`,
+     `placement=revive`; для `shop_coins` — `load_trigger=shop_retry`,
+     `placement=shop_coins`. Игроку показывается, что реклама загружается.
+   Если объявление уже загружено — отправляется `rewarded_ad_show_requested`
+   и вызывается `Show()`.
+4. **Callback-и показа.** `OnAdShown → rewarded_ad_shown`, `OnAdImpression →
+   rewarded_ad_impression (+ Ad Revenue)`, `OnAdClicked → rewarded_ad_clicked`,
+   `OnRewarded → rewarded_ad_completed` (только факт подтверждения награды
+   SDK), `OnAdDismissed → rewarded_ad_dismissed + FinishAdAttempt`,
+   `OnAdFailedToShow`/исключение `Show()` → `rewarded_ad_failed`.
+5. **Выдача награды.** Только в `FinishAdAttempt` после `OnRewarded`, при
+   действующем согласии на рекламу и отсутствии ошибки/таймаута. Повторный
+   `OnRewarded` игнорируется флагом `rewardEarned`; ошибка показа сбрасывает
+   его даже при ранее полученном `OnRewarded`. `reward_granted`/
+   `rewarded_coins_granted` отправляются уже после фактического начисления
+   в `ReviveManager`/`ShopManager`.
+6. **Следующая предзагрузка.** `FinishAdAttempt` после завершённого показа
+   (успех, закрытие без награды или ошибка показа) уничтожает текущее
+   объявление и при согласии вызывает
+   `LoadRewardedAd(after_show, preload)`. Успешный показ и закрытие сами по
+   себе backoff не запускают.
+
+Backoff после ошибок загрузки (`RewardedAdBackoff`, чистая логика в
+`Assets/Scripts/Logic/Ads/RewardedAdBackoff.cs`):
+
+| Последовательная ошибка загрузки | Пауза перед следующей попыткой |
+|---:|---:|
+| 1 | 30 секунд |
+| 2 | 60 секунд |
+| 3 | 120 секунд |
+| 4 и последующие | 300 секунд |
+
+Правила:
+
+- Счётчик увеличивается только при ошибке **загрузки** текущего поколения:
+  `HandleAdFailedToLoad` или пустое объявление в `HandleAdLoaded`.
+  Устаревший callback старого поколения игнорируется и счётчик не меняет.
+- Успешная загрузка (`HandleAdLoaded` с непустым объявлением) сбрасывает
+  счётчик и снимает кулдаун. Показ и закрытие рекламы счётчик не меняют.
+- Искусственного кулдауна после успешного просмотра нет; лимиты и
+  cooldown награды за рекламу в магазине не изменены.
+- Кулдаун общий для всего `RewardedAdsManager3D` (и `revive`, и
+  `shop_coins`, и любые другие триггеры загрузки): магазин не может обойти
+  ограничение после ошибки возрождения.
+- Кулдаун хранится только в памяти менеджера в рамках текущей сессии; он
+  не записывается в `PlayerPrefs` и не переживает перезапуск приложения.
+- Время читается из `Time.realtimeSinceStartupAsDouble` на момент проверки;
+  таймеров, фоновых потоков и корутин для backoff нет. Автоматического
+  повторного запроса после паузы тоже нет: следующая попытка происходит по
+  явному нажатию/триггеру и только после окончания паузы. Поэтому запросы
+  не размножаются в фоне и не возникает бесконечного цикла.
+- `OnDestroy` увеличивает поколение, отменяет текущую загрузку (если она
+  идёт), снимает callbacks и не инициирует новую загрузку. Поздний callback
+  уничтоженного менеджера не меняет backoff и не отправляет события.
+- Сообщения кнопок: при загрузке — «Реклама ещё загружается…»; при
+  кулдауне — «Реклама временно недоступна. Попробуйте снова через N сек.»;
+  при on-demand повторе — «Реклама загружается…». `ReviveManager` возвращает
+  таймер/кнопку в рабочее состояние, `ShopManager` сбрасывает
+  `rewardedCoinsAdInProgress`, игра и остальной UI не блокируются.
+
+`load_trigger` к load-событиям:
+
+| Значение | Причина | `placement` |
+|---|---|---|
+| `startup` | первичная загрузка при запуске/инициализации менеджера | `preload` |
+| `after_show` | предзагрузка следующего объявления после завершённого показа | `preload` |
+| `revive_retry` | on-demand загрузка по нажатию возрождения, если объявления нет/после ошибки | `revive` |
+| `shop_retry` | on-demand загрузка по нажатию магазина, если объявления нет/после ошибки | `shop_coins` |
+| `consent_granted` | первичная загрузка уже созданного менеджера после выдачи согласия на рекламу | `preload` |
+
+Параметр добавляется к `rewarded_ad_requested`, `rewarded_ad_loaded` и
+`rewarded_ad_load_failed`. `rewarded_ad_unavailable` — не load-событие: оно
+фиксирует нажатие, когда реклама не готова, и повторные нажатия не создают
+дублирующих `rewarded_ad_requested`. В запросах и показах сохраняется
+`placement`; статистика Яндекса по одному блоку `R-M-20283523-1`
+агрегирует `revive` и `shop_coins`, а AppMetrica различает их по
+`placement`/`load_trigger`.
+
+**Про Fill rate и «показы»/«видимые показы».** 237 запросов из примера
+аудита — это не 237 нажатий: сюда входят первичная загрузка (`startup`),
+предзагрузки после показов (`after_show`), on-demand загрузки при нажатии
+и повторы после ошибок; один блок используется и возрождением, и
+магазином. Yandex разделяет запросы, подборы (fill), показы и видимые
+показы; 96 подборов из 237 запросов и 44 показа из 96 подборов — это
+воронка рекламной сети. В предоставленной статистике «показы» и «видимые
+показы» оба равны 44, то есть все зарегистрированные показы оказались
+видимыми; это не означает, что все запросы обязаны превращаться в показы.
+Низкий Fill rate может быть вызван инвентарём/аукционом/частотой показов и
+другими причинами на стороне рекламной сети; по этим данным нельзя
+утверждать, что он вызван кодом игры. Вклад приложения в лишние запросы
+(повторы после ошибок без backoff) теперь ограничен общим кулдауном;
+успешные показы и штатная предзагрузка не ограничиваются. `rewarded_ad_loaded`
+фиксирует успешный ответ SDK (подбор), `rewarded_ad_shown` — подтверждение
+начала показа, `rewarded_ad_impression` — impression callback; отдельной
+проверки viewability (видимости) в приложении нет.
+
 ### 4.1. Соответствие callback-ов и событий
 
 Rewarded-менеджер (`Assets/Scripts/3D/UI/RewardedAdsManager3D.cs`) использует
@@ -511,20 +717,20 @@ Rewarded-менеджер (`Assets/Scripts/3D/UI/RewardedAdsManager3D.cs`) ис�
 
 | Реальное состояние | Событие | Где |
 |---|---|---|
-| Начало запроса загрузки | `rewarded_ad_requested` | `LoadRewardedAd()` перед `LoadAd`; `placement=preload` |
-| Успешно загружено и принято | `rewarded_ad_loaded` | `HandleAdLoaded()`; `placement=preload` |
-| Пользователь инициировал показ / начинаем `Show()` | `rewarded_ad_show_requested` | `ShowRewardedAd()` перед `Show()`; фактический `placement` |
+| Начало реального запроса загрузки | `rewarded_ad_requested` (+ `load_trigger`, `ad_unit_id`, `attempt_number`) | `LoadRewardedAd()` перед `LoadAd`; `placement=preload` для startup/after_show/consent_granted, `revive`/`shop_coins` для on-demand retry |
+| Успешно загружено и принято | `rewarded_ad_loaded` (`is_loaded=true`, `load_trigger`, `attempt_number`) | `HandleAdLoaded()` |
+| Ошибка загрузки/пустой ответ | `rewarded_ad_load_failed` (`cooldown_seconds`, `is_loaded=false`, `error_type=load_failed`) | `HandleAdFailedToLoad()`, пустой `HandleAdLoaded()` |
+| Пользователь инициировал показ / начинаем `Show()` | `rewarded_ad_show_requested` (`attempt_number`, `is_loaded=true`) | `ShowRewardedAd()` перед `Show()`; фактический `placement` |
 | SDK сообщил о показе | `rewarded_ad_shown` | `HandleAdShown()` |
 | Клик | `rewarded_ad_clicked` | `HandleAdClicked()` |
 | Impression | `rewarded_ad_impression` + Ad Revenue | `HandleAdImpression()` → `TrackRewardedAdImpression()`; один раз на уникальную попытку показа |
 | Reward callback SDK | `rewarded_ad_completed` | `HandleRewarded()` (только если награда разрешена и ещё не получена) |
 | Закрытие окна | `rewarded_ad_dismissed` | `HandleAdDismissed()`; `rewarded` = была ли подтверждена награда |
-| Ошибка загрузки | `rewarded_ad_failed` (`stage=load`, `error_type=load_failed`) | `HandleAdFailedToLoad()` |
 | Ошибка показа | `rewarded_ad_failed` (`stage=show`, `error_type=show_failed`/`show_exception`) | `HandleAdFailedToShow()`, catch `Show()` |
 | Таймаут подтверждения закрытия | `rewarded_ad_failed` (`stage=unconfirmed`, `error_type=timeout`) | `RevokeWatchdogRoutine()` |
 | Нет менеджера рекламы | `rewarded_ad_failed` (`stage=manager_missing`, `error_type=manager_missing`) | `ReviveManager.OnReviveAd()` |
 | Нет настроенного блока | `rewarded_ad_not_configured` | `ShowRewardedAd()` |
-| Ад ещё не загружен | `rewarded_ad_unavailable` | `ShowRewardedAd()` |
+| Реклама ещё не загружена/загружается/действует кулдаун | `rewarded_ad_unavailable` (`is_loaded=false`, при кулдауне — `cooldown_seconds`) | `ShowRewardedAd()`; запрос при этом не создаётся, если загрузка уже идёт или действует пауза |
 | Фактическая выдача награды | `reward_granted`, а для магазина также `rewarded_coins_granted` | после `DoRevive()`/фактического начисления 500 монет |
 
 Особенности:
@@ -535,24 +741,34 @@ Rewarded-менеджер (`Assets/Scripts/3D/UI/RewardedAdsManager3D.cs`) ис�
   выдаётся. Ошибка показа (`OnAdFailedToShow`, исключение `Show`) отдельно
   отправляет `rewarded_ad_failed`.
 - `rewarded_ad_requested` — это запрос **загрузки**, а не попытка показа;
-  поэтому у него `placement=preload`. Существовавшее событие с тем же именем
-  из `ReviveManager` убрано, чтобы не было ложного «запроса» при уже
-  загруженном объявлении. Теперь `rewarded_ad_requested` получает и магазин,
-  и возрождение; `rewarded_ad_show_requested` отражает именно начало показа.
+  он отправляется только при фактически начатом запросе (после проверки
+  согласия, занятости, готового объявления и кулдауна). `placement=preload`
+  используется для фоновых предзагрузок (`startup`/`after_show`/
+  `consent_granted`); on-demand повтор из возрождения/магазина получает
+  `revive_retry`/`shop_retry` и `placement=revive`/`shop_coins`.
+  `rewarded_ad_show_requested` отражает именно начало показа.
   Это позволяет строить цепочку
   `rewarded_ad_requested → rewarded_ad_loaded → rewarded_ad_shown → …`
   (загрузка может произойти раньше нажатия пользователя — это нормальное
   предзагрузочное поведение).
+- `rewarded_ad_load_failed` — отдельное событие ошибки загрузки (включая
+  пустой ответ SDK). Оно не дублируется в `rewarded_ad_failed`; последний
+  теперь только про показ/подтверждение/отсутствие менеджера. В
+  `rewarded_ad_load_failed` есть `cooldown_seconds` (30/60/120/300),
+  `load_trigger`, `placement`, `ad_unit_id`, `attempt_number`,
+  `is_loaded=false`, `error_type=load_failed`. `rewarded_ad_unavailable`
+  также не является ошибкой загрузки и не создаёт backoff.
 - `rewarded_ad_completed` означает только reward callback SDK, а
   `reward_granted`/`rewarded_coins_granted` — уже фактическое начисление
   после успешного callback и закрытия окна. Ошибка после callback не выдаёт
   награду и не отправляет `reward_granted`.
-- В событии `rewarded_ad_failed` нет `error_code`: Yandex Mobile Ads Unity
-  8.3.0 отдаёт только `Message`/`AdUnitId`; `Message` намеренно не передаётся
-  (может содержать технический текст/идентификаторы). Вместо него —
-  нормализованный `error_type` и `stage`. Когда SDK добавит код ошибки,
-  `error_code` можно будет заполнить без изменения остальной схемы
-  (`AnalyticsParams.ErrorCode` уже предусмотрен).
+- В событиях `rewarded_ad_failed`/`rewarded_ad_load_failed` нет `error_code`:
+  Yandex Mobile Ads Unity 8.3.0 отдаёт только `Message`/`AdUnitId`;
+  `error_message`/`Message` намеренно не передаются (свободный технический
+  текст может содержать идентификаторы/чувствительные детали). Вместо
+  него — нормализованный `error_type` и `stage` (для ошибок показа). Когда
+  SDK добавит код ошибки, `error_code` можно будет заполнить без изменения
+  остальной схемы (`AnalyticsParams.ErrorCode` уже предусмотрен).
 - `ad_network=yandex`, `ad_format=rewarded`; значения ограничены константами.
 - Существующие гарантии наград сохранены: награда только после `OnRewarded`,
   повторный callback игнорируется, ошибка показа/после callback не даёт
@@ -633,6 +849,24 @@ Yandex Mobile Ads 8.3.0:
   повторная попытка не отправляются. После возврата обоих согласий та же
   сохранённая запись может быть отправлена; новый реальный callback после
   восстановления согласий обрабатывается по обычным правилам.
+- **Очередь pending Ad Revenue ограничена 100 записями**
+  (`MaxPendingAdRevenueRecords = 100`). При попытке сохранить новый
+  impression, когда очередь заполнена, сначала выполняется один проход
+  отправки накопленных записей; если место появилось, новая запись
+  сохраняется до вызова SDK. Если очередь всё ещё полна:
+  - существующие записи и их исходные данные не удаляются и не
+    перезаписываются;
+  - новый impression не отправляется и не фиксируется в completed-хешах;
+    событие `rewarded_ad_impression`/Ad Revenue для него не отправляются,
+    `TrackRewardedAdImpression` возвращает `false`, в лог пишется
+    предупреждение `Pending ad revenue queue is full (100)`;
+  - повторный callback с тем же `attemptKey` после освобождения места
+    обрабатывается штатно (ключ не был «сожжён»), дублирование показа и
+    награды не происходит.
+  Записи сверх лимита от старой версии не удаляются; новые не добавляются,
+  пока очередь не уменьшится. Список завершённых impression остаётся
+  ограничен 128 SHA-256-хешами; исходные идентификаторы показов в
+  pending-записях и аналитике не хранятся.
 - **Ограничение модели:** AppMetrica не подтверждает серверный приём
   Ad Revenue. Успех — это возврат `ReportAdRevenue` без синхронного
   исключения (данные переданы SDK). При исключении возможна локальная
@@ -801,10 +1035,15 @@ RevenueAutoTrackingEnabled = false
    Отдельно отслеживаются `purchase_failed` / `purchase_cancelled`.
 3. **Реклама:** `rewarded_ad_requested → rewarded_ad_loaded →
    rewarded_ad_shown → rewarded_ad_completed → reward_granted`.
-   Первые два события — предзагрузка (`placement=preload`); показ — с
-   фактическим placement. Если объявление уже предзагружено, загрузка
+   Для фоновой предзагрузки первые два события имеют `placement=preload` и
+   `load_trigger=startup`/`after_show`/`consent_granted`; on-demand загрузка
+   после нажатия — `load_trigger=revive_retry`/`shop_retry` и
+   `placement=revive`/`shop_coins`; показ — с фактическим `placement`.
+   Ошибка загрузки — отдельное `rewarded_ad_load_failed` с
+   `cooldown_seconds`. Если объявление уже предзагружено, загрузка
    закономерно происходит раньше нажатия пользователя. Для магазина и
-   возрождения дополнительно есть `rewarded_coins_granted` / `revive_completed`.
+   возрождения дополнительно есть `rewarded_coins_granted` /
+   `revive_completed`.
 4. **Возрождение:** `revive_attempted → rewarded_ad_shown → revive_completed`
    (по `placement=revive` и `method=ad`). Для кристаллов `method=crystals`
    идёт отдельная ветка без рекламы; при нехватке — `revive_failed`.
@@ -892,6 +1131,15 @@ RevenueAutoTrackingEnabled = false
     необратимый 32-hex SHA-256-хеш локального ledger. Сам `purchaseId`
     по-прежнему нужен RuStore и внутренней логике выдачи/подтверждения
     покупки в `ShopManager`.
+16. Очереди pending Revenue ограничены 100 записями каждая. При
+    переполнении после попытки отправить накопленное новая запись
+    отклоняется с предупреждением (без удаления/перезаписи чужих
+    подтверждённых данных и без ложного успеха). Это означает, что при
+    длительной недоступности SDK и 100 уже накопленных записях новая
+    Revenue-попытка не попадёт в очередь и не сможет быть повторена;
+    выдача товара/награды при этом не дублируется. Компромисс между
+    неограниченным ростом `PlayerPrefs` и сохранением каждой записи
+    выбран в пользу ограниченного хранилища и явной диагностики.
 
 ## 9. Как проверить после следующего релиза
 
@@ -939,14 +1187,28 @@ RevenueAutoTrackingEnabled = false
    При недоступности `GetPurchase` проверить `price_source=catalog` и оговорку
    в отчёте. Никогда не запускать реальную покупку без явного разрешения.
 5. **Реклама.** В DebugView проверить цепочку
-   `rewarded_ad_requested(preload) → rewarded_ad_loaded(preload) →
+   `rewarded_ad_requested(preload, load_trigger=startup) →
+   rewarded_ad_loaded(preload, load_trigger=startup) →
    rewarded_ad_show_requested → rewarded_ad_shown → rewarded_ad_impression →
    rewarded_ad_completed → rewarded_ad_dismissed → reward_granted` для
-   возрождения и магазина; `rewarded_ad_requested` не должен появляться при
-   каждом показе, только при реальной загрузке. Закрыть рекламу без награды:
+   возрождения и магазина, а после закрытия — новый
+   `rewarded_ad_requested(preload, load_trigger=after_show)`. Для on-demand
+   повтора проверить `load_trigger=revive_retry`/`shop_retry` и
+   `placement=revive`/`shop_coins`. `rewarded_ad_requested` не должен
+   появляться при каждом показе или при повторном нажатии во время загрузки/
+   кулдауна; `rewarded_ad_show_requested`/`rewarded_ad_shown` различают
+   возрождение и магазин по `placement`, а `ad_unit_id` показывает общий
+   блок `R-M-20283523-1`. Закрыть рекламу без награды:
    `rewarded_ad_dismissed(rewarded=false)`, без `completed`/`reward_granted`
-   и без `rewarded_ad_failed`. При ошибке загрузки — `rewarded_ad_failed`
-   (`stage=load`, `error_type=load_failed`) без сырого текста ошибки.
+   и без `rewarded_ad_failed`. При ошибке загрузки — отдельное
+   `rewarded_ad_load_failed` с `load_trigger`, `attempt_number`,
+   `cooldown_seconds` (30/60/120/300) и `error_type=load_failed`, без
+   сырого текста `Message`/`error_message`; `rewarded_ad_failed` остаётся
+   для ошибок показа. В оффлайн-сетевой ситуации проверить, что повторные
+   нажатия во время паузы не создают `rewarded_ad_requested`, показывают
+   сообщение о недоступности/загрузке, а после окончания паузы следующее
+   нажатие запускает штатную загрузку. Успешный показ не должен запускать
+   паузу; кулдаун общий для возрождения и магазина.
 6. **Ad Revenue.** В отчёте AppMetrica Ad Revenue/Logs проверить запись с
    валютой и суммой impression. В logcat Development-сборки — строка
    `[Analytics] ad_revenue <revenue> <currency> placement=...` (значение из
@@ -964,10 +1226,11 @@ RevenueAutoTrackingEnabled = false
 
 ## 10. Автоматические тесты этой реализации
 
-Фактические результаты на 18.12.2026 (после точечных исправлений по аудиту):
+Фактические результаты на 18.12.2026 (после доработки Rewarded Ads,
+диагностики воронки и повторного аудита):
 
-- **EditMode:** 257 тестов, все пройдены (было 242; добавлено 15 регрессионных).
-- **PlayMode:** 82 теста, все пройдены (было 77, добавлено 5) в Editor GUI
+- **EditMode:** 272 теста, все пройдены (было 257; добавлено 15 новых).
+- **PlayMode:** 86 тестов, все пройдены (было 82; добавлено 4 новых) в Editor GUI
   при портретном GameView (1170×2532, мобильная ориентация). В headless
   batchmode с разрешением 640×480 два существующих UI-теста
   `PrivacySettingsUiPlayModeTests.AdsToggle_Independent_AndSaves` и
@@ -978,11 +1241,15 @@ RevenueAutoTrackingEnabled = false
 - Новые файлы EditMode (исходная задача): `AnalyticsPayloadTests.cs` (9),
   `AdRevenueParserTests.cs` (19), `PurchaseAnalyticsLogicTests.cs` (20),
   `RunAnalyticsStateTests.cs` (25), `AppMetricaAnalyticsIntegrationTests.cs`
-  (23; теперь 37 — добавлено 14 регрессионных тестов по аудиту).
+  (23; теперь 45 — 14 регрессионных тестов аудита и 8 новых тестов этой
+  задачи).
   Дополнительный файл аудита — `ShopPurchaseGrantIdempotencyTests.cs` (1):
   проверяет, что `ShopManager.GrantPurchaseOnce` по-прежнему использует
   исходный `purchaseId` во внутреннем журнале выдачи и не начисляет товар
   дважды при повторном callback.
+- Новый файл этой задачи — `RewardedAdBackoffTests.cs` (7): лестница
+  30/60/120/300/300, граница окончания паузы, `RemainingSecondsCeil`,
+  сброс счётчика успехом и повторный старт с 30 секунд.
 - Регрессионные EditMode-тесты аудита покрывают: отсутствие `purchase_id`/
   исходного `purchaseId` в `purchase_succeeded`, `Revenue.Payload`,
   диагностике и pending-хранилище; SHA-256 ledger; раздельные состояния
@@ -993,11 +1260,21 @@ RevenueAutoTrackingEnabled = false
   из сохранённого исходного impression; дедупликацию после перезапуска;
   отзыв рекламного согласия; семантику `SendRawEvent` (`true` только после
   успешного синхронного вызова SDK; `false` для отсутствия согласия/
-  неготового SDK/невалидного имени/исключения).
-- Новые PlayMode-тесты добавлены в существующий
-  `RewardedAdsConsentPlayModeTests.cs` (5): закрытие без награды,
-  reward+dismiss, impression/Ad Revenue без дубля, блокировка impression без
-  согласия на рекламу, ошибка загрузки без сырого текста.
+  неготового SDK/невалидного имени/исключения). Новые EditMode-тесты этой
+  задачи: отсутствие тестового sender даёт `false`; успешный sender даёт
+  `true`; пропуск `TestReportRevenueSender` оставляет pending; все значения
+  `load_trigger` и раздельные `rewarded_ad_load_failed`/`rewarded_ad_failed`;
+  переполнение обеих очередей при 100 записях (без перезаписи существующих,
+  с предупреждением и последующей штатной отправкой после освобождения
+  места).
+- В `RewardedAdsConsentPlayModeTests.cs` было 5 новых тестов исходной задачи
+  (закрытие без награды, reward+dismiss, impression/Ad Revenue без дубля,
+  блокировка impression без согласия, ошибка загрузки без сырого текста) и
+  добавлено ещё 4: блокировка/возобновление загрузки по кулдауну и
+  `load_trigger`; общий кулдаун revive/shop, лестница 30/60/120/300,
+  сообщения кнопки, успешный показ без кулдауна и `after_show`-предзагрузка;
+  уничтоженный менеджер/старый callback не запускают загрузку; аналитика не
+  содержит сырой GUID/attempt key impression.
 - Изменённые существующие тесты:
   - `AppMetricaConsentGateTests.cs`: устаревшие проверки «покупки не
     отправляются» заменены на проверки, что `ReportRevenue`/`ReportAdRevenue`
@@ -1013,7 +1290,17 @@ RevenueAutoTrackingEnabled = false
     PlayerPrefs, оставшихся в Editor от ручных запусков (исходные значения
     восстанавливаются в `TearDown`); логика и проверки теста не изменены.
   - `RewardedAdsConsentPlayModeTests.cs`: добавлены 5 новых тестов; прежние
-    проверки сохранены.
+    проверки сохранены. Для нового backoff/триггеров добавлено ещё 4 теста,
+    а в SetUp/StartAnalyticsCapture установлены явные успешные тестовые
+    sender-ы; старые проверки не удалялись. `CurrentLoadFailure_...` теперь
+    проверяет паузу до повтора, а `Analytics_LoadFailure_...` ожидает
+    `rewarded_ad_load_failed` вместо старого `rewarded_ad_failed(stage=load)`.
+  - `AppMetricaConsentGateTests.cs` и `AgeGateConsentTests.cs`: после
+    `ResetStaticState` helper-ы устанавливают явный успешный
+    `TestReportEventSender`, иначе положительные проверки «событие проходит
+    гейт» были бы ложными после запрета пустого sender-а. Логика проверок
+    гейтов не ослаблена: без согласия и при отзыве события по-прежнему не
+    проходят.
 - `AppMetricaConfigTests` не изменялись и по-прежнему требуют
   `SessionsAutoTrackingEnabled=false`, `AppOpenTrackingEnabled=false`,
   `RevenueAutoTrackingEnabled=false` и остальные авто-флаги `false`.
@@ -1032,14 +1319,14 @@ RevenueAutoTrackingEnabled = false
   `com.yandex.android:mobileads` — **8.3.0**; RuStore core — 10.5.0, pay —
   11.1.0.
 - Собран Development APK:
-  `build/Android/SafeZoneRunner-1.0.1-analytics-audit-dev.apk` — 162 997 640
-  байт (SHA-256 `c49dcc2d…58e634cd7`),
+  `build/Android/SafeZoneRunner-1.0.1-ads-audit-dev.apk` — 163 001 379
+  байт (SHA-256 `eee524c7…fbbb8b11c1`),
   versionCode 2, versionName 1.0.1, package `com.zgames.safezonerunner`,
   ARM64 только (`arm64-v8a`). Сборка успешна: `result=Succeeded`, 0 ошибок,
   977 предупреждений (шейдерные
   предупреждения Unity Sentis/SkyUnlit; предупреждений C# — 0, сообщений об
-  ошибках аналитики/рекламы нет), время сборки 23 мин 27 с (включая
-  пересборку native-кода после изменений C#). Подпись — **Android Debug**
+  ошибках аналитики/рекламы нет), время сборки 8 мин 42 с (инкрементальная
+  пересборка native-кода после изменений C#). Подпись — **Android Debug**
   (`CN=Android Debug`, SHA-256
   `216032a4e104591ad120c0803e3593fc1598d0dfdfcd615a802428f3aa65a82a`),
   как и у предыдущего debug-APK; release-ключ не применялся, APK не
@@ -1052,18 +1339,22 @@ RevenueAutoTrackingEnabled = false
   `io.appmetrica.analytics.plugin_id="unity-6.10.0"`,
   `plugin_supported_ad_revenue_sources="[]"`. Дублирующихся
   provider/service/receiver/activity нет (6/2/1/6 записей, все уникальны).
-- Android-устройство в момент проверки не подключено (`adb devices` пуст),
-  поэтому установка, logcat и проверки на реальном устройстве не
-  выполнялись. AppMetrica DebugView и отчёты не проверялись; реальные
-  RuStore-покупки и реальный показ рекламы не запускались.
-- Технические логи: `Logs/audit-build-cli.log`,
-  `Logs/audit-build-result.txt`, `Logs/audit-build-status.txt`,
+- Android-устройство `R5CW31SJAAM` подключено, однако после перезапуска
+  `adb` (`adb kill-server`/`adb start-server`) оно остаётся в статусе
+  **unauthorized**. Попытка `adb -s R5CW31SJAAM install -r ...` вернула
+  `adb.exe: device unauthorized`; подтверждение отладки на устройстве не
+  выполнено. Поэтому установка, logcat и проверки на реальном устройстве
+  не выполнялись; `Logs/adb-install-attempt.txt` фиксирует вывод. AppMetrica
+  DebugView и отчёты не проверялись; реальные RuStore-покупки и реальный
+  показ рекламы не запускались.
+- Технические логи: `Logs/ads-audit-build-cli.log`,
+  `Logs/ads-audit-build-result.txt`, `Logs/ads-audit-build-status.txt`,
   `Logs/apk-manifest-dump.txt`, `Logs/apk-badging.txt`,
   `Logs/apk-signature.txt`, `Logs/gradle-dependencies-debug.txt`,
   `Logs/editmode-final-mcp.txt`, `Logs/playmode-final-mcp.txt`.
-- Финальный PlayMode-прогон 82/82 выполнен в Editor GUI при
+- Финальный PlayMode-прогон 86/86 выполнен в Editor GUI при
   `Screen=1170×2532` (в GameView добавлен custom-размер 1170×2532; это
-  локальное состояние Editor, не git). Финальный EditMode-прогон 257/257
+  локальное состояние Editor, не git). Финальный EditMode-прогон 272/272
   также выполнен в Editor GUI; оба результата — MCP `tests-run`.
 - Во время сборки встретилась инфраструктурная проблема самого Unity-MCP:
   его `LinkExtractor` в preprocess блокирует batchmode на `Client.List()`

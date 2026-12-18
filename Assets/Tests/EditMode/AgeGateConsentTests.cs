@@ -79,6 +79,7 @@ public class AgeGateConsentTests
     private PropertyInfo analyticsDecision;
     private PropertyInfo appActivationCount;
     private PropertyInfo appTrackedCount;
+    private FieldInfo appEventSenderField;
     private PropertyInfo appIsActivated;
     private PropertyInfo appIsSendingEnabled;
 
@@ -170,6 +171,8 @@ public class AgeGateConsentTests
             "ActivationCount", Flags);
         appTrackedCount = appMetricaType.GetProperty(
             "TrackedEventCount", Flags);
+        appEventSenderField = appMetricaType.GetField(
+            "TestReportEventSender", Flags);
         appIsActivated = appMetricaType.GetProperty(
             "IsActivated", Flags);
         appIsSendingEnabled = appMetricaType.GetProperty(
@@ -185,6 +188,7 @@ public class AgeGateConsentTests
         Assert.IsNotNull(appTrackEvent);
         Assert.IsNotNull(appActivationCount);
         Assert.IsNotNull(appTrackedCount);
+        Assert.IsNotNull(appEventSenderField);
         Assert.IsNotNull(appIsActivated);
         Assert.IsNotNull(appIsSendingEnabled);
 
@@ -953,6 +957,9 @@ public class AgeGateConsentTests
     private void ResetAppMetrica()
     {
         appResetStatics.Invoke(null, null);
+        appEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) => { }));
     }
 
     private void Track(string eventName)

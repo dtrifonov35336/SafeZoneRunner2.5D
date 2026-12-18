@@ -1383,8 +1383,10 @@ public class ShopManager : MonoBehaviour
             RefreshRewardedCoinsCard();
 
             ShowMessage(
-                "Не удалось получить награду. " +
-                "Попробуйте посмотреть рекламу позже."
+                string.IsNullOrWhiteSpace(error)
+                    ? "Не удалось получить награду. " +
+                      "Попробуйте посмотреть рекламу позже."
+                    : error
             );
         },
 

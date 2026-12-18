@@ -25,6 +25,8 @@ public static partial class AppMetricaBootstrap
 
     private const int MaxRememberedAdImpressions = 128;
 
+    private const int MaxPendingAdRevenueRecords = 100;
+
     private static readonly HashSet<string> reportedAdImpressions =
         new HashSet<string>(StringComparer.Ordinal);
 
@@ -78,6 +80,15 @@ public static partial class AppMetricaBootstrap
         "other"
     };
 
+    private static readonly string[] LoadTriggers =
+    {
+        AnalyticsValues.LoadTriggerStartup,
+        AnalyticsValues.LoadTriggerAfterShow,
+        AnalyticsValues.LoadTriggerReviveRetry,
+        AnalyticsValues.LoadTriggerShopRetry,
+        AnalyticsValues.LoadTriggerConsentGranted
+    };
+
     private static void ResetAdAnalyticsState()
     {
         reportedAdImpressions.Clear();
@@ -112,9 +123,11 @@ public static partial class AppMetricaBootstrap
         return value;
     }
 
-    private static AnalyticsPayload CreateAdPayload(string placement)
+    private static AnalyticsPayload CreateAdPayload(
+        string placement,
+        string adUnitId = null)
     {
-        return new AnalyticsPayload()
+        AnalyticsPayload payload = new AnalyticsPayload()
             .AddString(
                 AnalyticsParams.AdNetwork,
                 AnalyticsValues.AdNetworkYandex)
@@ -125,6 +138,52 @@ public static partial class AppMetricaBootstrap
                 AnalyticsParams.Placement,
                 NormalizePlacement(placement),
                 64);
+
+        string unitId = NormalizeAdUnitId(adUnitId);
+
+        if (unitId != null)
+        {
+            payload.AddString(
+                AnalyticsParams.AdUnitId,
+                unitId,
+                100);
+        }
+
+        return payload;
+    }
+
+    private static AnalyticsPayload AddLoadMetadata(
+        AnalyticsPayload payload,
+        string loadTrigger,
+        int attemptNumber)
+    {
+        payload.AddChoice(
+            AnalyticsParams.LoadTrigger,
+            loadTrigger,
+            LoadTriggers);
+
+        if (attemptNumber > 0)
+        {
+            payload.AddInt(
+                AnalyticsParams.AttemptNumber,
+                attemptNumber);
+        }
+
+        return payload;
+    }
+
+    private static AnalyticsPayload AddShowMetadata(
+        AnalyticsPayload payload,
+        int attemptNumber)
+    {
+        if (attemptNumber > 0)
+        {
+            payload.AddInt(
+                AnalyticsParams.AttemptNumber,
+                attemptNumber);
+        }
+
+        return payload;
     }
 
     private static bool SendAdAnalyticsEvent(
@@ -140,39 +199,142 @@ public static partial class AppMetricaBootstrap
     public static bool TrackRewardedAdRequested(
         string placement = AnalyticsValues.PlacementPreload)
     {
+        return TrackRewardedAdRequested(
+            placement,
+            AnalyticsValues.LoadTriggerStartup,
+            null,
+            0);
+    }
+
+    public static bool TrackRewardedAdRequested(
+        string placement,
+        string loadTrigger,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddLoadMetadata(
+            CreateAdPayload(placement, adUnitId),
+            loadTrigger,
+            attemptNumber);
+
         return SendAdAnalyticsEvent(
             AnalyticsEvents.RewardedAdRequested,
-            CreateAdPayload(placement));
+            payload);
     }
 
     public static bool TrackRewardedAdLoaded(
         string placement = AnalyticsValues.PlacementPreload)
     {
+        return TrackRewardedAdLoaded(
+            placement,
+            AnalyticsValues.LoadTriggerStartup,
+            null,
+            0);
+    }
+
+    public static bool TrackRewardedAdLoaded(
+        string placement,
+        string loadTrigger,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddLoadMetadata(
+                CreateAdPayload(placement, adUnitId),
+                loadTrigger,
+                attemptNumber)
+            .AddBool(AnalyticsParams.IsLoaded, true);
+
         return SendAdAnalyticsEvent(
             AnalyticsEvents.RewardedAdLoaded,
-            CreateAdPayload(placement));
+            payload);
+    }
+
+    public static bool TrackRewardedAdLoadFailed(
+        string placement,
+        string loadTrigger,
+        string adUnitId,
+        int attemptNumber,
+        int cooldownSeconds)
+    {
+        AnalyticsPayload payload = AddLoadMetadata(
+                CreateAdPayload(placement, adUnitId),
+                loadTrigger,
+                attemptNumber)
+            .AddBool(AnalyticsParams.IsLoaded, false)
+            .AddChoice(
+                AnalyticsParams.ErrorType,
+                AnalyticsValues.ErrorTypeLoadFailed,
+                AdErrorTypes);
+
+        if (cooldownSeconds > 0)
+        {
+            payload.AddInt(
+                AnalyticsParams.CooldownSeconds,
+                cooldownSeconds);
+        }
+
+        return SendAdAnalyticsEvent(
+            AnalyticsEvents.RewardedAdLoadFailed,
+            payload);
     }
 
     public static bool TrackRewardedAdShowRequested(
         string placement)
     {
+        return TrackRewardedAdShowRequested(placement, null, 0);
+    }
+
+    public static bool TrackRewardedAdShowRequested(
+        string placement,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddShowMetadata(
+                CreateAdPayload(placement, adUnitId),
+                attemptNumber)
+            .AddBool(AnalyticsParams.IsLoaded, true);
+
         return SendAdAnalyticsEvent(
             AnalyticsEvents.RewardedAdShowRequested,
-            CreateAdPayload(placement));
+            payload);
     }
 
     public static bool TrackRewardedAdShown(string placement)
     {
+        return TrackRewardedAdShown(placement, null, 0);
+    }
+
+    public static bool TrackRewardedAdShown(
+        string placement,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddShowMetadata(
+            CreateAdPayload(placement, adUnitId),
+            attemptNumber);
+
         return SendAdAnalyticsEvent(
             AnalyticsEvents.RewardedAdShown,
-            CreateAdPayload(placement));
+            payload);
     }
 
     public static bool TrackRewardedAdClicked(string placement)
     {
+        return TrackRewardedAdClicked(placement, null, 0);
+    }
+
+    public static bool TrackRewardedAdClicked(
+        string placement,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddShowMetadata(
+            CreateAdPayload(placement, adUnitId),
+            attemptNumber);
+
         return SendAdAnalyticsEvent(
             AnalyticsEvents.RewardedAdClicked,
-            CreateAdPayload(placement));
+            payload);
     }
 
     public static bool TrackRewardedAdCompleted(
@@ -180,7 +342,24 @@ public static partial class AppMetricaBootstrap
         string rewardType,
         int rewardAmount)
     {
-        AnalyticsPayload payload = CreateAdPayload(placement);
+        return TrackRewardedAdCompleted(
+            placement,
+            rewardType,
+            rewardAmount,
+            null,
+            0);
+    }
+
+    public static bool TrackRewardedAdCompleted(
+        string placement,
+        string rewardType,
+        int rewardAmount,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddShowMetadata(
+            CreateAdPayload(placement, adUnitId),
+            attemptNumber);
 
         if (!string.IsNullOrWhiteSpace(rewardType))
         {
@@ -208,7 +387,26 @@ public static partial class AppMetricaBootstrap
         string rewardType,
         int rewardAmount)
     {
-        AnalyticsPayload payload = CreateAdPayload(placement)
+        return TrackRewardedAdDismissed(
+            placement,
+            rewarded,
+            rewardType,
+            rewardAmount,
+            null,
+            0);
+    }
+
+    public static bool TrackRewardedAdDismissed(
+        string placement,
+        bool rewarded,
+        string rewardType,
+        int rewardAmount,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddShowMetadata(
+                CreateAdPayload(placement, adUnitId),
+                attemptNumber)
             .AddBool(AnalyticsParams.Rewarded, rewarded);
 
         if (rewarded)
@@ -239,7 +437,24 @@ public static partial class AppMetricaBootstrap
         string stage,
         string errorType)
     {
-        AnalyticsPayload payload = CreateAdPayload(placement)
+        return TrackRewardedAdFailed(
+            placement,
+            stage,
+            errorType,
+            null,
+            0);
+    }
+
+    public static bool TrackRewardedAdFailed(
+        string placement,
+        string stage,
+        string errorType,
+        string adUnitId,
+        int attemptNumber)
+    {
+        AnalyticsPayload payload = AddShowMetadata(
+                CreateAdPayload(placement, adUnitId),
+                attemptNumber)
             .AddChoice(
                 AnalyticsParams.Stage,
                 stage,
@@ -263,7 +478,14 @@ public static partial class AppMetricaBootstrap
     public static bool TrackRewardedAdNotConfigured(
         string placement)
     {
-        AnalyticsPayload payload = CreateAdPayload(placement)
+        return TrackRewardedAdNotConfigured(placement, null);
+    }
+
+    public static bool TrackRewardedAdNotConfigured(
+        string placement,
+        string adUnitId)
+    {
+        AnalyticsPayload payload = CreateAdPayload(placement, adUnitId)
             .AddChoice(
                 AnalyticsParams.Stage,
                 "config",
@@ -281,7 +503,16 @@ public static partial class AppMetricaBootstrap
     public static bool TrackRewardedAdUnavailable(
         string placement)
     {
-        AnalyticsPayload payload = CreateAdPayload(placement)
+        return TrackRewardedAdUnavailable(placement, 0, null);
+    }
+
+    public static bool TrackRewardedAdUnavailable(
+        string placement,
+        int cooldownSeconds,
+        string adUnitId)
+    {
+        AnalyticsPayload payload = CreateAdPayload(placement, adUnitId)
+            .AddBool(AnalyticsParams.IsLoaded, false)
             .AddChoice(
                 AnalyticsParams.Stage,
                 "show_request",
@@ -290,6 +521,13 @@ public static partial class AppMetricaBootstrap
                 AnalyticsParams.ErrorType,
                 AnalyticsValues.ErrorTypeNotLoaded,
                 AdErrorTypes);
+
+        if (cooldownSeconds > 0)
+        {
+            payload.AddInt(
+                AnalyticsParams.CooldownSeconds,
+                cooldownSeconds);
+        }
 
         return SendAdAnalyticsEvent(
             AnalyticsEvents.RewardedAdUnavailable,
@@ -334,6 +572,41 @@ public static partial class AppMetricaBootstrap
                 completedAdImpressions.Contains(keyHash))
             {
                 return false;
+            }
+
+            /*
+             * Очередь ограничена. При заполнении сначала пробуем отправить
+             * накопленные записи. Если места всё равно нет, новую запись
+             * не сохраняем (чужие pending-записи не удаляем и не
+             * перезаписываем), SDK для нового impression не вызываем и
+             * фиксируем предупреждение. Повторный callback с тем же ключом
+             * сможет обработать impression после освобождения места.
+             */
+            if (store.items.Count >= MaxPendingAdRevenueRecords)
+            {
+                if (!isFlushingAdPending)
+                {
+                    isFlushingAdPending = true;
+
+                    try
+                    {
+                        FlushAdPendingStore(store);
+                    }
+                    finally
+                    {
+                        isFlushingAdPending = false;
+                    }
+                }
+
+                if (store.items.Count >= MaxPendingAdRevenueRecords)
+                {
+                    Debug.LogWarning(
+                        "[Analytics] Pending ad revenue queue is full (" +
+                        MaxPendingAdRevenueRecords + "): impression " +
+                        "не отправлен, новая запись Ad Revenue не сохранена, " +
+                        "SDK не вызывался.");
+                    return false;
+                }
             }
 
             state = CreatePendingAdState(
@@ -416,7 +689,7 @@ public static partial class AppMetricaBootstrap
         {
             bool sent = SendAdAnalyticsEvent(
                 AnalyticsEvents.RewardedAdImpression,
-                CreateAdPayload(state.placement));
+                CreateAdPayload(state.placement, state.adUnitId));
 
             if (sent)
             {
@@ -563,10 +836,22 @@ public static partial class AppMetricaBootstrap
 #if UNITY_ANDROID && !UNITY_EDITOR
         AppMetrica.ReportAdRevenue(adRevenue);
 #elif UNITY_EDITOR || DEVELOPMENT_BUILD
+        /*
+         * Без тестового sender вызов не считается успешным: Ad Revenue
+         * остаётся в pending и может быть повторён.
+         */
         Action<string> sender = TestReportAdRevenueSender;
 
-        if (sender != null)
-            sender(diagnostic);
+        if (sender == null)
+        {
+            throw new InvalidOperationException(
+                "TestReportAdRevenueSender is not configured");
+        }
+
+        sender(diagnostic);
+#else
+        throw new NotSupportedException(
+            "AppMetrica.ReportAdRevenue is unavailable on this platform");
 #endif
     }
 
@@ -843,6 +1128,28 @@ public static partial class AppMetricaBootstrap
         {
             EnsureAdImpressionHistoryLoaded();
             PendingAdRevenueStore store = LoadAdPendingStore();
+            FlushAdPendingStore(store);
+        }
+        finally
+        {
+            isFlushingAdPending = false;
+        }
+    }
+
+    /// <summary>
+    /// Один проход по накопленным pending-impression/Ad Revenue без
+    /// создания новых записей и без бесконечных повторов. Вызывающий код
+    /// удерживает guard isFlushingAdPending.
+    /// </summary>
+    private static bool FlushAdPendingStore(
+        PendingAdRevenueStore store)
+    {
+        bool madeProgress = false;
+
+        try
+        {
+            if (store == null || store.items == null)
+                return false;
 
             for (int i = store.items.Count - 1; i >= 0; i--)
             {
@@ -858,6 +1165,7 @@ public static partial class AppMetricaBootstrap
                 if (done)
                 {
                     store.items.RemoveAt(i);
+                    madeProgress = true;
                     RememberCompletedAdImpression(state.keyHash);
                 }
 
@@ -870,10 +1178,8 @@ public static partial class AppMetricaBootstrap
                 "[Analytics] Pending ad revenue retry failed: " +
                 exception.GetType().Name);
         }
-        finally
-        {
-            isFlushingAdPending = false;
-        }
+
+        return madeProgress;
     }
 
     // =========================================================

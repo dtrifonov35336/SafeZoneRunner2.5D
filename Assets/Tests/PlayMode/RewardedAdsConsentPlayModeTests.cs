@@ -74,6 +74,7 @@ public class RewardedAdsConsentPlayModeTests
     private FieldInfo fWatchdogSeconds;
     private FieldInfo fLoadGeneration;
     private FieldInfo fRewardedAd;
+    private FieldInfo fLoadClock;
 
     private MethodInfo mOnConsent;
     private MethodInfo mHandleRewarded;
@@ -84,6 +85,7 @@ public class RewardedAdsConsentPlayModeTests
     private MethodInfo mTryBeginLoad;
     private MethodInfo mTrackAdEvent;
     private MethodInfo mShowRewardedAd;
+    private MethodInfo mLoadRewardedAd;
 
     private Type appMetricaType;
     private MethodInfo appTrackEvent;
@@ -93,6 +95,9 @@ public class RewardedAdsConsentPlayModeTests
     private FieldInfo appIsInitialized;
     private FieldInfo appEventObserverField;
     private FieldInfo appAdRevenueObserverField;
+    private FieldInfo appEventSenderField;
+    private FieldInfo appRevenueSenderField;
+    private FieldInfo appAdRevenueSenderField;
 
     private List<KeyValuePair<string, string>> analyticsEvents;
     private List<string> analyticsAdRevenues;
@@ -163,6 +168,7 @@ public class RewardedAdsConsentPlayModeTests
         fWatchdogSeconds = Field("revokeWatchdogSeconds");
         fLoadGeneration = Field("loadGeneration");
         fRewardedAd = Field("rewardedAd");
+        fLoadClock = Field("loadClock");
 
         Assert.IsNotNull(fIsShowing);
         Assert.IsNotNull(fShowUnresolved);
@@ -172,6 +178,7 @@ public class RewardedAdsConsentPlayModeTests
         Assert.IsNotNull(fWatchdogSeconds);
         Assert.IsNotNull(fLoadGeneration);
         Assert.IsNotNull(fRewardedAd);
+        Assert.IsNotNull(fLoadClock);
 
         mOnConsent = managerType.GetMethod(
             "OnAdsConsentChanged", InstanceFlags);
@@ -252,6 +259,18 @@ public class RewardedAdsConsentPlayModeTests
             "TestAdRevenueObserver",
             StaticFlags);
 
+        appEventSenderField = appMetricaType.GetField(
+            "TestReportEventSender",
+            StaticFlags);
+
+        appRevenueSenderField = appMetricaType.GetField(
+            "TestReportRevenueSender",
+            StaticFlags);
+
+        appAdRevenueSenderField = appMetricaType.GetField(
+            "TestReportAdRevenueSender",
+            StaticFlags);
+
         mShowRewardedAd = managerType.GetMethod(
             "ShowRewardedAd",
             InstanceFlags,
@@ -262,6 +281,13 @@ public class RewardedAdsConsentPlayModeTests
                 typeof(Action<string>),
                 typeof(string)
             },
+            null);
+
+        mLoadRewardedAd = managerType.GetMethod(
+            "LoadRewardedAd",
+            InstanceFlags,
+            null,
+            new[] { typeof(string), typeof(string) },
             null);
 
         Assert.IsNotNull(mOnConsent);
@@ -282,7 +308,11 @@ public class RewardedAdsConsentPlayModeTests
         Assert.IsNotNull(appIsInitialized);
         Assert.IsNotNull(appEventObserverField);
         Assert.IsNotNull(appAdRevenueObserverField);
+        Assert.IsNotNull(appEventSenderField);
+        Assert.IsNotNull(appRevenueSenderField);
+        Assert.IsNotNull(appAdRevenueSenderField);
         Assert.IsNotNull(mShowRewardedAd);
+        Assert.IsNotNull(mLoadRewardedAd);
 
         SavePrefs();
 
@@ -300,6 +330,21 @@ public class RewardedAdsConsentPlayModeTests
         PlayerPrefs.Save();
 
         ReloadConsent();
+
+        /*
+         * В Editor реальный SDK не вызывается. Явные успешные тестовые
+         * sender-ы нужны для проверок положительных сценариев: отсутствие
+         * sender теперь не считается успешной отправкой.
+         */
+        appEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) => { }));
+        appRevenueSenderField.SetValue(
+            null,
+            (Action<string>)(json => { }));
+        appAdRevenueSenderField.SetValue(
+            null,
+            (Action<string>)(json => { }));
 
         successCalls = 0;
         failureCalls = 0;
@@ -321,6 +366,13 @@ public class RewardedAdsConsentPlayModeTests
         managerGo = null;
 
         EndAnalyticsCapture();
+
+        if (appEventSenderField != null)
+            appEventSenderField.SetValue(null, null);
+        if (appRevenueSenderField != null)
+            appRevenueSenderField.SetValue(null, null);
+        if (appAdRevenueSenderField != null)
+            appAdRevenueSenderField.SetValue(null, null);
 
         RestorePrefs();
         ReloadConsent();
@@ -604,6 +656,11 @@ public class RewardedAdsConsentPlayModeTests
         Assert.AreEqual(
             7,
             (int)fLoadGeneration.GetValue(manager));
+        Assert.AreEqual(
+            0,
+            IntManagerProperty("ConsecutiveLoadFailures"),
+            "Старая ошибка не должна запускать backoff текущей попытки.");
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
     }
 
     [Test]
@@ -1052,6 +1109,8 @@ public class RewardedAdsConsentPlayModeTests
     [Test]
     public void CurrentLoadFailure_ResetsLoading_AllowsRetry_NoReward()
     {
+        double now = 100d;
+        SetLoadClock(() => now);
         SetField("isShowing", false);
         SetField("isLoading", true);
         fLoadGeneration.SetValue(manager, 5);
@@ -1063,13 +1122,21 @@ public class RewardedAdsConsentPlayModeTests
             Bool("isLoading"),
             "Ошибка загрузки должна снимать состояние загрузки.");
         Assert.AreEqual(5, (int)fLoadGeneration.GetValue(manager));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
         Assert.AreEqual(0, successCalls);
         Assert.AreEqual(0, failureCalls);
         Assert.IsFalse(Bool("rewardEarned"));
 
+        Assert.IsFalse(
+            TryBeginLoad(out _),
+            "Во время кулдауна новая загрузка запрещена.");
+
+        now += 30d;
+
         Assert.IsTrue(
             TryBeginLoad(out int retryGeneration),
-            "После ошибки загрузки повторная попытка должна быть возможна.");
+            "После окончания кулдауна повторная попытка должна быть возможна.");
         Assert.Greater(retryGeneration, 5);
     }
 
@@ -1218,15 +1285,25 @@ public class RewardedAdsConsentPlayModeTests
         SetField("isShowing", false);
         SetField("isLoading", true);
         fLoadGeneration.SetValue(manager, 5);
+        SetField("currentLoadPlacement", "preload");
+        SetField("currentLoadTrigger", "startup");
+        SetField("loadAttemptNumber", 0);
 
         InvokeFailedToLoad(
             "secret-contact user@example.com raw SDK message",
             5);
 
-        List<string> failed = Analytics("rewarded_ad_failed");
+        Assert.AreEqual(
+            0,
+            Analytics("rewarded_ad_failed").Count,
+            "Ошибка загрузки не должна маскироваться под ошибку показа.");
+
+        List<string> failed = Analytics("rewarded_ad_load_failed");
         Assert.AreEqual(1, failed.Count);
         StringAssert.Contains("\"placement\":\"preload\"", failed[0]);
-        StringAssert.Contains("\"stage\":\"load\"", failed[0]);
+        StringAssert.Contains("\"load_trigger\":\"startup\"", failed[0]);
+        StringAssert.Contains("\"is_loaded\":false", failed[0]);
+        StringAssert.Contains("\"cooldown_seconds\":30", failed[0]);
         StringAssert.Contains(
             "\"error_type\":\"load_failed\"",
             failed[0]);
@@ -1235,8 +1312,351 @@ public class RewardedAdsConsentPlayModeTests
         StringAssert.DoesNotContain("secret-contact", failed[0]);
         StringAssert.DoesNotContain("user@example.com", failed[0]);
         StringAssert.DoesNotContain("error_code", failed[0]);
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
 
         EndAnalyticsCapture();
+    }
+
+    // =========================================================
+    // 13. BACKOFF ЗАГРУЗКИ, КУЛДАУН И LOAD_TRIGGER
+    // =========================================================
+
+    [UnityTest]
+    public IEnumerator Analytics_Impression_DoesNotExposeRawAttemptIdentifiers()
+    {
+        StartAnalyticsCapture();
+        SetField("isShowing", true);
+        SetField("showAttemptId", 42);
+        SetField("showAttemptToken", "raw-secret-attempt-token");
+        SetField("currentPlacement", "revive");
+
+        string raw =
+            "{\"ad_unit_id\":\"R-M-20283523-1\"," +
+            "\"adType\":\"rewarded\",\"currency\":\"RUB\"," +
+            "\"revenue\":\"0.123456\",\"precision\":\"estimated\"}";
+
+        InvokeImpression(raw);
+        yield return null;
+
+        Assert.AreEqual(1, Analytics("rewarded_ad_impression").Count);
+        Assert.AreEqual(1, analyticsAdRevenues.Count);
+
+        foreach (KeyValuePair<string, string> item in analyticsEvents)
+        {
+            StringAssert.DoesNotContain(
+                "raw-secret-attempt-token",
+                item.Value,
+                "Сырой токен попытки не должен попадать в аналитику.");
+            StringAssert.DoesNotContain("42:raw-secret", item.Value);
+            StringAssert.DoesNotContain("show_attempt_id", item.Value);
+        }
+
+        StringAssert.DoesNotContain(
+            "raw-secret-attempt-token",
+            analyticsAdRevenues[0]);
+        StringAssert.DoesNotContain("42:raw-secret", analyticsAdRevenues[0]);
+        StringAssert.Contains(
+            "\"ad_unit_id\":\"R-M-20283523-1\"",
+            Analytics("rewarded_ad_impression")[0]);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void Backoff_LoadRetry_BlockedDuringCooldown_AllowedAfter()
+    {
+        double now = 100d;
+        SetLoadClock(() => now);
+        StartAnalyticsCapture();
+
+        Load("startup", "preload");
+
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        string firstRequest = Analytics("rewarded_ad_requested")[0];
+        StringAssert.Contains("\"placement\":\"preload\"", firstRequest);
+        StringAssert.Contains("\"load_trigger\":\"startup\"", firstRequest);
+        StringAssert.Contains("\"attempt_number\":1", firstRequest);
+        StringAssert.Contains(
+            "\"ad_unit_id\":\"R-M-20283523-1\"",
+            firstRequest);
+
+        Load("startup", "preload");
+        Assert.AreEqual(
+            1,
+            Analytics("rewarded_ad_requested").Count,
+            "Повторный вызов во время загрузки не создаёт второй запрос.");
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+
+        int firstGeneration = (int)fLoadGeneration.GetValue(manager);
+        InvokeFailedToLoad("no fill", firstGeneration);
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(30, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_load_failed").Count);
+        string firstFailure = Analytics("rewarded_ad_load_failed")[0];
+        StringAssert.Contains("\"cooldown_seconds\":30", firstFailure);
+        StringAssert.Contains("\"load_trigger\":\"startup\"", firstFailure);
+        StringAssert.Contains("\"placement\":\"preload\"", firstFailure);
+        StringAssert.Contains("\"attempt_number\":1", firstFailure);
+
+        Load("revive_retry", "revive");
+        Assert.IsFalse(
+            Bool("isLoading"),
+            "Во время кулдауна загрузка не начинается.");
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+
+        now += 29.9d;
+        Load("revive_retry", "revive");
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+
+        now += 0.1d;
+        Load("revive_retry", "revive");
+        Assert.IsTrue(
+            Bool("isLoading"),
+            "После окончания паузы повторная загрузка разрешена.");
+        Assert.AreEqual(2, Analytics("rewarded_ad_requested").Count);
+        string secondRequest = Analytics("rewarded_ad_requested")[1];
+        StringAssert.Contains("\"placement\":\"revive\"", secondRequest);
+        StringAssert.Contains(
+            "\"load_trigger\":\"revive_retry\"",
+            secondRequest);
+        StringAssert.Contains("\"attempt_number\":2", secondRequest);
+
+        int secondGeneration = (int)fLoadGeneration.GetValue(manager);
+        InvokeFailedToLoad("no fill again", secondGeneration);
+        Assert.AreEqual(2, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(60, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(2, Analytics("rewarded_ad_load_failed").Count);
+        StringAssert.Contains(
+            "\"cooldown_seconds\":60",
+            Analytics("rewarded_ad_load_failed")[1]);
+
+        now += 60d;
+        Load("shop_retry", "shop_coins");
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(3, Analytics("rewarded_ad_requested").Count);
+        string thirdRequest = Analytics("rewarded_ad_requested")[2];
+        StringAssert.Contains("\"placement\":\"shop_coins\"", thirdRequest);
+        StringAssert.Contains("\"load_trigger\":\"shop_retry\"", thirdRequest);
+        StringAssert.Contains("\"attempt_number\":3", thirdRequest);
+
+        int thirdGeneration = (int)fLoadGeneration.GetValue(manager);
+        object ad = CreateFakeAd();
+        mHandleAdLoaded.Invoke(
+            manager,
+            new[] { ad, (object)thirdGeneration });
+
+        Assert.IsFalse(Bool("isLoading"));
+        Assert.IsNotNull(fRewardedAd.GetValue(manager));
+        Assert.AreEqual(
+            0,
+            IntManagerProperty("ConsecutiveLoadFailures"),
+            "Успешная загрузка сбрасывает счётчик ошибок.");
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_loaded").Count);
+        string loaded = Analytics("rewarded_ad_loaded")[0];
+        StringAssert.Contains("\"load_trigger\":\"shop_retry\"", loaded);
+        StringAssert.Contains("\"placement\":\"shop_coins\"", loaded);
+        StringAssert.Contains("\"attempt_number\":3", loaded);
+        StringAssert.Contains("\"is_loaded\":true", loaded);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void Backoff_ShowFlow_SharedCooldown_Schedule_AfterShowPreload_AndSuccessReset()
+    {
+        double now = 0d;
+        SetLoadClock(() => now);
+        StartAnalyticsCapture();
+
+        string lastMessage = null;
+        bool shown = Show(
+            () => { },
+            message => lastMessage = message,
+            AnalyticsValues.PlacementRevive);
+
+        Assert.IsFalse(shown);
+        StringAssert.Contains(
+            "загружается",
+            lastMessage,
+            "При отсутствии объявления показ запускает загрузку и просит подождать.");
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        StringAssert.Contains(
+            "\"load_trigger\":\"revive_retry\"",
+            Analytics("rewarded_ad_requested")[0]);
+
+        lastMessage = null;
+        Assert.IsFalse(
+            Show(
+                () => { },
+                message => lastMessage = message,
+                AnalyticsValues.PlacementShopCoins));
+        StringAssert.Contains("загружается", lastMessage);
+        Assert.AreEqual(
+            1,
+            Analytics("rewarded_ad_requested").Count,
+            "Нажатие во время загрузки не создаёт параллельный запрос.");
+
+        int firstGeneration = (int)fLoadGeneration.GetValue(manager);
+        InvokeFailedToLoad("no fill", firstGeneration);
+
+        lastMessage = null;
+        Assert.IsFalse(
+            Show(
+                () => { },
+                message => lastMessage = message,
+                AnalyticsValues.PlacementShopCoins));
+        StringAssert.Contains(
+            "временно недоступна",
+            lastMessage,
+            "Магазин не может обойти общий кулдаун после ошибки возрождения.");
+        StringAssert.Contains("30", lastMessage);
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+        List<string> unavailableEvents =
+            Analytics("rewarded_ad_unavailable");
+        string unavailable = unavailableEvents[
+            unavailableEvents.Count - 1];
+        StringAssert.Contains("\"placement\":\"shop_coins\"", unavailable);
+        StringAssert.Contains("\"is_loaded\":false", unavailable);
+        StringAssert.Contains("\"cooldown_seconds\":30", unavailable);
+
+        now += 30d;
+        lastMessage = null;
+        Assert.IsFalse(
+            Show(
+                () => { },
+                message => lastMessage = message,
+                AnalyticsValues.PlacementRevive));
+        StringAssert.Contains("загружается", lastMessage);
+        Assert.AreEqual(2, Analytics("rewarded_ad_requested").Count);
+        StringAssert.Contains(
+            "\"load_trigger\":\"revive_retry\"",
+            Analytics("rewarded_ad_requested")[1]);
+        InvokeFailedToLoad(
+            "second failure",
+            (int)fLoadGeneration.GetValue(manager));
+
+        now += 60d;
+        lastMessage = null;
+        Show(
+            () => { },
+            message => lastMessage = message,
+            AnalyticsValues.PlacementShopCoins);
+        Assert.AreEqual(3, Analytics("rewarded_ad_requested").Count);
+        StringAssert.Contains(
+            "\"load_trigger\":\"shop_retry\"",
+            Analytics("rewarded_ad_requested")[2]);
+        InvokeFailedToLoad(
+            "third failure",
+            (int)fLoadGeneration.GetValue(manager));
+        StringAssert.Contains(
+            "\"cooldown_seconds\":120",
+            Analytics("rewarded_ad_load_failed")[2]);
+
+        now += 120d;
+        Show(
+            () => { },
+            message => lastMessage = message,
+            AnalyticsValues.PlacementRevive);
+        Assert.AreEqual(4, Analytics("rewarded_ad_requested").Count);
+        InvokeFailedToLoad(
+            "fourth failure",
+            (int)fLoadGeneration.GetValue(manager));
+        Assert.AreEqual(4, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(300, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        StringAssert.Contains(
+            "\"cooldown_seconds\":300",
+            Analytics("rewarded_ad_load_failed")[3]);
+
+        now += 299d;
+        lastMessage = null;
+        Assert.IsFalse(
+            Show(
+                () => { },
+                message => lastMessage = message,
+                AnalyticsValues.PlacementRevive));
+        StringAssert.Contains("временно недоступна", lastMessage);
+        StringAssert.Contains("1", lastMessage);
+        Assert.AreEqual(4, Analytics("rewarded_ad_requested").Count);
+
+        now += 1d;
+        Assert.IsFalse(
+            Show(
+                () => { },
+                message => lastMessage = message,
+                AnalyticsValues.PlacementRevive));
+        Assert.AreEqual(5, Analytics("rewarded_ad_requested").Count);
+        StringAssert.Contains(
+            "\"load_trigger\":\"revive_retry\"",
+            Analytics("rewarded_ad_requested")[4]);
+
+        int fifthGeneration = (int)fLoadGeneration.GetValue(manager);
+        object ad = CreateFakeAd();
+        mHandleAdLoaded.Invoke(
+            manager,
+            new[] { ad, (object)fifthGeneration });
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+
+        /*
+         * Успешный показ и закрытие не запускают кулдаун; после закрытия
+         * менеджер штатно предзагружает следующее объявление (after_show).
+         */
+        SetField("isShowing", true);
+        SetField("currentPlacement", AnalyticsValues.PlacementRevive);
+        SetField("rewardEarned", false);
+        AssignCallbacks();
+        InvokeRewarded();
+        InvokeDismissed();
+
+        Assert.AreEqual(1, successCalls);
+        Assert.AreEqual(0, failureCalls);
+        Assert.AreEqual(0, IntManagerProperty("ConsecutiveLoadFailures"));
+        Assert.AreEqual(0, IntManagerProperty("RemainingLoadCooldownSeconds"));
+        Assert.IsTrue(Bool("isLoading"));
+        Assert.AreEqual(6, Analytics("rewarded_ad_requested").Count);
+        string afterShowRequest = Analytics("rewarded_ad_requested")[5];
+        StringAssert.Contains(
+            "\"load_trigger\":\"after_show\"",
+            afterShowRequest);
+        StringAssert.Contains("\"placement\":\"preload\"", afterShowRequest);
+        StringAssert.Contains("\"attempt_number\":6", afterShowRequest);
+        Assert.AreEqual(4, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(0, Analytics("rewarded_ad_failed").Count);
+
+        EndAnalyticsCapture();
+    }
+
+    [Test]
+    public void DestroyedManager_OldCallbackAndLaterLoadDoNotRetryOrTrack()
+    {
+        double now = 0d;
+        SetLoadClock(() => now);
+        StartAnalyticsCapture();
+
+        Load("startup", "preload");
+        int generation = (int)fLoadGeneration.GetValue(manager);
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
+
+        UnityEngine.Object.DestroyImmediate(managerGo);
+        managerGo = null;
+
+        /*
+         * Старый callback приходит уже после OnDestroy: поколение
+         * изменилось, поэтому он не должен запускать backoff или новую
+         * загрузку.
+         */
+        InvokeFailedToLoad("late failure from destroyed manager", generation);
+        Load("startup", "preload");
+
+        Assert.AreEqual(0, Analytics("rewarded_ad_load_failed").Count);
+        Assert.AreEqual(1, Analytics("rewarded_ad_requested").Count);
     }
 
     // =========================================================
@@ -1317,6 +1737,20 @@ public class RewardedAdsConsentPlayModeTests
             null,
             (Action<string>)(json =>
                 analyticsAdRevenues.Add(json)));
+
+        /*
+         * В Editor реальный SDK не вызывается. Тестовые shim-ы заменяют
+         * синхронный вызов SDK и позволяют проверить успешную отправку.
+         */
+        appEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) => { }));
+        appRevenueSenderField.SetValue(
+            null,
+            (Action<string>)(json => { }));
+        appAdRevenueSenderField.SetValue(
+            null,
+            (Action<string>)(json => { }));
     }
 
     private void EndAnalyticsCapture()
@@ -1327,8 +1761,32 @@ public class RewardedAdsConsentPlayModeTests
         if (appAdRevenueObserverField != null)
             appAdRevenueObserverField.SetValue(null, null);
 
+        if (appEventSenderField != null)
+            appEventSenderField.SetValue(null, null);
+
+        if (appRevenueSenderField != null)
+            appRevenueSenderField.SetValue(null, null);
+
+        if (appAdRevenueSenderField != null)
+            appAdRevenueSenderField.SetValue(null, null);
+
         analyticsEvents = null;
         analyticsAdRevenues = null;
+    }
+
+    private void SetLoadClock(Func<double> clock)
+    {
+        fLoadClock.SetValue(manager, clock);
+    }
+
+    private int IntManagerProperty(string name)
+    {
+        PropertyInfo property = managerType.GetProperty(
+            name,
+            BindingFlags.Instance | BindingFlags.Public);
+
+        Assert.IsNotNull(property, name);
+        return (int)property.GetValue(manager);
     }
 
     private List<string> Analytics(string name)
@@ -1394,6 +1852,13 @@ public class RewardedAdsConsentPlayModeTests
         return (bool)mShowRewardedAd.Invoke(
             manager,
             new object[] { onRewarded, onFailed, placement });
+    }
+
+    private void Load(string trigger, string placement)
+    {
+        mLoadRewardedAd.Invoke(
+            manager,
+            new object[] { trigger, placement });
     }
 
     private void CallConsent(bool granted)

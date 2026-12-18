@@ -34,6 +34,7 @@ public static class AnalyticsEvents
     // Реклама и возрождение.
     public const string RewardedAdRequested = "rewarded_ad_requested";
     public const string RewardedAdLoaded = "rewarded_ad_loaded";
+    public const string RewardedAdLoadFailed = "rewarded_ad_load_failed";
     public const string RewardedAdShowRequested = "rewarded_ad_show_requested";
     public const string RewardedAdShown = "rewarded_ad_shown";
     public const string RewardedAdClicked = "rewarded_ad_clicked";
@@ -57,11 +58,13 @@ public static class AnalyticsParams
     public const string AdNetwork = "ad_network";
     public const string AdUnitId = "ad_unit_id";
     public const string Amount = "amount";
+    public const string AttemptNumber = "attempt_number";
     public const string CharacterId = "character_id";
     public const string CharacterLevel = "character_level";
     public const string CoinsCollected = "coins_collected";
     public const string CoinsSpent = "coins_spent";
     public const string CompletionStatus = "completion_status";
+    public const string CooldownSeconds = "cooldown_seconds";
     public const string Cost = "cost";
     public const string CrystalsCollected = "crystals_collected";
     public const string CrystalsSpent = "crystals_spent";
@@ -77,6 +80,7 @@ public static class AnalyticsParams
     public const string ErrorType = "error_type";
     public const string GameMode = "game_mode";
     public const string Level = "level";
+    public const string LoadTrigger = "load_trigger";
     /* Устаревшие имена параметров run_*: оставлены для совместимости. */
     public const string LegacyCoins = "coins";
     public const string LegacyMissed = "missed";
@@ -104,6 +108,7 @@ public static class AnalyticsParams
     public const string SessionNumber = "session_number";
     public const string Source = "source";
     public const string Stage = "stage";
+    public const string IsLoaded = "is_loaded";
     public const string StreakDay = "streak_day";
     public const string TutorialId = "tutorial_id";
     public const string TutorialType = "tutorial_type";
@@ -146,6 +151,17 @@ public static class AnalyticsValues
     public const string PlacementPreload = "preload";
     public const string PlacementRevive = "revive";
     public const string PlacementShopCoins = "shop_coins";
+
+    public const string LoadTriggerStartup = "startup";
+    public const string LoadTriggerAfterShow = "after_show";
+    public const string LoadTriggerReviveRetry = "revive_retry";
+    public const string LoadTriggerShopRetry = "shop_retry";
+    /*
+     * Дополнительный реальный сценарий: первичная загрузка после выдачи
+     * согласия на рекламу уже созданному менеджеру. Он не является
+     * повтором действия игрока и не должен смешиваться с startup.
+     */
+    public const string LoadTriggerConsentGranted = "consent_granted";
 
     public const string RewardTypeCoins = "coins";
     public const string RewardTypeRevive = "revive";

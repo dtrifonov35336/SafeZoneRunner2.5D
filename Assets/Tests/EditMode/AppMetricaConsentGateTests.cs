@@ -65,6 +65,7 @@ public class AppMetricaConsentGateTests
     private PropertyInfo appTrackedCount;
     private PropertyInfo appIsActivated;
     private PropertyInfo appIsSendingEnabled;
+    private FieldInfo appEventSenderField;
 
     private PropertyInfo consentHasAnalytics;
     private PropertyInfo consentHasAds;
@@ -145,6 +146,9 @@ public class AppMetricaConsentGateTests
         appIsSendingEnabled = appMetricaType.GetProperty(
             "IsSendingEnabled", Flags);
 
+        appEventSenderField = appMetricaType.GetField(
+            "TestReportEventSender", Flags);
+
         consentHasAnalytics = consentType.GetProperty(
             "HasAnalyticsConsent", Flags);
 
@@ -162,6 +166,7 @@ public class AppMetricaConsentGateTests
         Assert.IsNotNull(appTrackedCount);
         Assert.IsNotNull(appIsActivated);
         Assert.IsNotNull(appIsSendingEnabled);
+        Assert.IsNotNull(appEventSenderField);
         Assert.IsNotNull(consentHasAnalytics);
         Assert.IsNotNull(consentHasAds);
 
@@ -593,6 +598,14 @@ public class AppMetricaConsentGateTests
     {
         consentResetStatics.Invoke(null, null);
         appResetStatics.Invoke(null, null);
+        /*
+         * В Editor реальный SDK не вызывается; для проверки успешного
+         * прохождения гейта устанавливаем явный успешный тестовый sender.
+         * Отсутствие sender теперь не считается успешной отправкой.
+         */
+        appEventSenderField.SetValue(
+            null,
+            (Action<string, string>)((name, json) => { }));
         consentInitialize.Invoke(null, null);
     }
 

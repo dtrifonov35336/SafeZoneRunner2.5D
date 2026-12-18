@@ -513,8 +513,24 @@ public static partial class AppMetricaBootstrap
 #elif UNITY_EDITOR || DEVELOPMENT_BUILD
             Action<string, string> sender = TestReportEventSender;
 
-            if (sender != null)
-                sender(eventName, payload);
+            if (sender == null)
+            {
+                Debug.LogWarning(
+                    "[Analytics] TestReportEventSender не задан: " +
+                    eventName + " не передан ни тестовому sender, ни SDK.");
+                return false;
+            }
+
+            sender(eventName, payload);
+#else
+            /*
+             * В Release-сборке вне Android нативный SDK AppMetrica
+             * недоступен. Возвращать true без фактической передачи нельзя.
+             */
+            Debug.LogWarning(
+                "[Analytics] AppMetrica.ReportEvent недоступен на этой " +
+                "платформе: " + eventName);
+            return false;
 #endif
         }
         catch (Exception exception)

@@ -35,6 +35,8 @@ public static partial class AppMetricaBootstrap
     private const string PurchasePendingStoreKey =
         "SafeZone_AnalyticsPurchasePending";
 
+    private const int MaxPendingPurchaseRecords = 100;
+
     private static bool isFlushingPurchasePending;
 
     [Serializable]
@@ -198,6 +200,40 @@ public static partial class AppMetricaBootstrap
              */
             if (eventAlreadySent)
                 return false;
+
+            /*
+             * Очередь ограничена. Сначала пробуем отправить уже накопленные
+             * незавершённые записи, чтобы освободить место. Если после этого
+             * очередь всё ещё заполнена, не перезаписываем и не удаляем
+             * чужие подтверждённые записи: новая запись не сохраняется,
+             * SDK для неё не вызывается, пишем диагностическое
+             * предупреждение и возвращаем false.
+             */
+            if (store.items.Count >= MaxPendingPurchaseRecords)
+            {
+                if (!isFlushingPurchasePending)
+                {
+                    isFlushingPurchasePending = true;
+
+                    try
+                    {
+                        FlushPurchasePendingStore(store);
+                    }
+                    finally
+                    {
+                        isFlushingPurchasePending = false;
+                    }
+                }
+
+                if (store.items.Count >= MaxPendingPurchaseRecords)
+                {
+                    Debug.LogWarning(
+                        "[Analytics] Pending purchase queue is full (" +
+                        MaxPendingPurchaseRecords + "): новая запись " +
+                        "Revenue не сохранена, SDK не вызывался.");
+                    return false;
+                }
+            }
 
             state = CreatePurchasePendingState(
                 keyHash,
@@ -508,12 +544,22 @@ public static partial class AppMetricaBootstrap
         /*
          * В Editor/Development-тестах вызов SDK подменяется швом:
          * делегат получает диагностические данные и может бросить
-         * исключение, как это сделал бы SDK. null — успешная заглушка.
+         * исключение, как это сделал бы SDK. Если тестовый sender не
+         * установлен, вызов не считается успешным: Revenue остаётся
+         * в pending и получит повторную попытку.
          */
         Action<string> sender = TestReportRevenueSender;
 
-        if (sender != null)
-            sender(diagnostic);
+        if (sender == null)
+        {
+            throw new InvalidOperationException(
+                "TestReportRevenueSender is not configured");
+        }
+
+        sender(diagnostic);
+#else
+        throw new NotSupportedException(
+            "AppMetrica.ReportRevenue is unavailable on this platform");
 #endif
     }
 
@@ -684,6 +730,28 @@ public static partial class AppMetricaBootstrap
         try
         {
             PurchasePendingStore store = LoadPurchasePendingStore();
+            FlushPurchasePendingStore(store);
+        }
+        finally
+        {
+            isFlushingPurchasePending = false;
+        }
+    }
+
+    /// <summary>
+    /// Один проход по накопленным pending-покупкам без создания новых
+    /// записей и без бесконечных повторов. Вызывающий код удерживает
+    /// guard isFlushingPurchasePending.
+    /// </summary>
+    private static bool FlushPurchasePendingStore(
+        PurchasePendingStore store)
+    {
+        bool madeProgress = false;
+
+        try
+        {
+            if (store == null || store.items == null)
+                return false;
 
             for (int i = store.items.Count - 1; i >= 0; i--)
             {
@@ -696,7 +764,10 @@ public static partial class AppMetricaBootstrap
                     out _);
 
                 if (done)
+                {
                     store.items.RemoveAt(i);
+                    madeProgress = true;
+                }
 
                 SavePurchasePendingStore(store);
             }
@@ -707,10 +778,8 @@ public static partial class AppMetricaBootstrap
                 "[Analytics] Pending purchase retry failed: " +
                 exception.GetType().Name);
         }
-        finally
-        {
-            isFlushingPurchasePending = false;
-        }
+
+        return madeProgress;
     }
 
     private static void ResetCommerceAnalyticsState()
