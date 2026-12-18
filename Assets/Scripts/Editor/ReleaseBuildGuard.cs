@@ -10,8 +10,8 @@ using UnityEngine;
 /// </summary>
 public class ReleaseBuildGuard : IPreprocessBuildWithReport
 {
-    public const string ReleaseVersion = "1.0.1";
-    public const int ReleaseVersionCode = 2;
+    public const string ReleaseVersion = "1.0.2";
+    public const int ReleaseVersionCode = 3;
 
     // Выполняется до остальных build-препроцессоров.
     public int callbackOrder => -1000;

@@ -1428,6 +1428,12 @@ RevenueAutoTrackingEnabled = false
   сохранение `RuStorePay` (и Newtonsoft), сборка прошла; в git-изменения
   эта правка не входит. После сборки временный `Assets/packages-merged-link`
   также удалён.
+- Подготовка следующего релиза (19.12.2026): в `ReleaseBuildGuard`
+  установлены `ReleaseVersion = "1.0.2"` и `ReleaseVersionCode = 3`,
+  в `ProjectSettings.asset` — `bundleVersion: 1.0.2` и
+  `AndroidBundleVersionCode: 3`. Значения применены в Unity Editor и
+  сохранены; сборка APK 1.0.2 не выполнялась (её запускает пользователь).
+  Записи о сборках 1.0.1 выше остаются историческими.
 
 Подробные фактические результаты устройства — в итоговом отчёте задачи;
 они не заменяют проверку в реальном AppMetrica.
